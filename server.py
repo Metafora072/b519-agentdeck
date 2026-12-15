@@ -4615,7 +4615,13 @@ class SessionManager:
         time.sleep(0.35)
         if prov == "claude":
             new_sid = str(uuid.uuid4())
-            launch_cmd = f"{shlex.quote(str(agent_bin))} --session-id {shlex.quote(new_sid)}"
+            claude_cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+            env_prefix = (
+                f"CLAUDE_CONFIG_DIR={shlex.quote(claude_cfg_dir)} "
+                if claude_cfg_dir
+                else ""
+            )
+            launch_cmd = f"{env_prefix}{shlex.quote(str(agent_bin))} --session-id {shlex.quote(new_sid)}"
             if perm_mode == "auto":
                 launch_cmd += " --permission-mode auto"
         elif prov == "codex":
