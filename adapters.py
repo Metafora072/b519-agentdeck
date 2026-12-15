@@ -768,12 +768,45 @@ def detect_codex_run_state(
 # ----------------------------- Adapter Hierarchy -------------------------
 
 
+def _shorten_home_path(p: Path | None) -> str:
+    if not p:
+        return ""
+    s = str(p)
+    h = str(Path.home())
+    if s == h:
+        return "~"
+    if s.startswith(h + "/"):
+        return "~" + s[len(h) :]
+    return s
+
+
+def _run_cli_probe(cmd: list[str], timeout: float = 3.5) -> tuple[int, str, str]:
+    try:
+        r = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return r.returncode, (r.stdout or "").strip(), (r.stderr or "").strip()
+    except Exception:
+        return -1, "", ""
+
+
+def _parse_version_str(raw: str) -> str:
+    m = re.search(r"(\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.]+)?)", raw or "")
+    return m.group(1) if m else (raw.splitlines()[0][:24].strip() if raw else "")
+
+
 class BaseAgentAdapter(ABC):
     """Provider abstraction for plugging multiple CLI agents into AgentDeck."""
 
     provider: str = "generic"
     brand_name: str = "Agent"
     brand_icon: str = "✳"
+    cli_name: str = ""
     expected_pane_cmds: tuple[str, ...] = ()
 
     @abstractmethod
@@ -781,8 +814,16 @@ class BaseAgentAdapter(ABC):
         """Return UI/backend feature capabilities for this provider."""
 
     @abstractmethod
+    def binary_path(self) -> Path | None:
+        """Return the resolved CLI executable path, or None if not installed."""
+
     def is_installed(self) -> bool:
         """Return True if the CLI binary is available on this machine."""
+        return self.binary_path() is not None
+
+    @abstractmethod
+    def check_cli_status(self) -> dict[str, Any]:
+        """Return installation & login status for this CLI (no secrets or PII)."""
 
     @abstractmethod
     def matches_pane(self, pane: TmuxPaneInfo) -> bool:
@@ -799,10 +840,89 @@ class ClaudeAdapter(BaseAgentAdapter):
     provider = "claude"
     brand_name = "Claude"
     brand_icon = "✳"
+    cli_name = "claude"
     expected_pane_cmds = ("claude",)
 
-    def is_installed(self) -> bool:
-        return find_cli_binary("claude", "CLAUDE_BIN") is not None
+    def binary_path(self) -> Path | None:
+        return find_cli_binary("claude", "CLAUDE_BIN")
+
+    def check_cli_status(self) -> dict[str, Any]:
+        bp = self.binary_path()
+        base: dict[str, Any] = {
+            "id": self.provider,
+            "brand_name": self.brand_name,
+            "brand_icon": self.brand_icon,
+            "cli_name": self.cli_name,
+            "installed": bp is not None,
+            "version": "",
+            "bin_path": _shorten_home_path(bp),
+            "logged_in": False,
+            "status": "not_installed",
+            "auth_method": "",
+            "hint": "服务器未安装 claude CLI",
+        }
+        if bp is None:
+            return base
+
+        rc_v, out_v, err_v = _run_cli_probe([str(bp), "--version"], timeout=3.0)
+        if rc_v == 0:
+            base["version"] = _parse_version_str(out_v or err_v)
+
+        logged_in = False
+        auth_method = ""
+
+        # 1. Official `claude auth status` JSON probe
+        rc_a, out_a, _err_a = _run_cli_probe([str(bp), "auth", "status"], timeout=4.0)
+        if out_a:
+            try:
+                st = json.loads(out_a)
+                if isinstance(st, dict) and st.get("loggedIn") is True:
+                    logged_in = True
+                    auth_method = str(st.get("authMethod") or "oauth")
+            except Exception:
+                pass
+
+        # 2. Fallback: local credentials / settings / env (never reads or exposes secret values)
+        if not logged_in:
+            if any(os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")):
+                logged_in = True
+                auth_method = "env"
+        if not logged_in:
+            cfg_dirs = []
+            env_cfg = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+            if env_cfg:
+                cfg_dirs.append(Path(env_cfg).expanduser())
+            cfg_dirs.append(Path.home() / ".claude")
+            for cdir in cfg_dirs:
+                cred = cdir / ".credentials.json"
+                if cred.is_file() and cred.stat().st_size > 20:
+                    try:
+                        cd = json.loads(cred.read_text(encoding="utf-8", errors="replace"))
+                        oa = cd.get("claudeAiOauth") if isinstance(cd, dict) else None
+                        if isinstance(oa, dict) and (oa.get("accessToken") or oa.get("refreshToken")):
+                            logged_in = True
+                            auth_method = "oauth"
+                            break
+                    except Exception:
+                        pass
+                sett = cdir / "settings.json"
+                if sett.is_file():
+                    try:
+                        sd = json.loads(sett.read_text(encoding="utf-8", errors="replace"))
+                        if isinstance(sd, dict):
+                            senv = sd.get("env") if isinstance(sd.get("env"), dict) else {}
+                            if sd.get("apiKeyHelper") or senv.get("ANTHROPIC_API_KEY") or senv.get("ANTHROPIC_AUTH_TOKEN"):
+                                logged_in = True
+                                auth_method = "api_key"
+                                break
+                    except Exception:
+                        pass
+
+        base["logged_in"] = logged_in
+        base["auth_method"] = auth_method
+        base["status"] = "ready" if logged_in else "not_logged_in"
+        base["hint"] = "" if logged_in else "请在终端运行 claude 并执行 /login 完成登录"
+        return base
 
     def capabilities(self) -> dict[str, Any]:
         return {
@@ -940,10 +1060,64 @@ class AgyAdapter(BaseAgentAdapter):
     provider = "agy"
     brand_name = "Gemini"
     brand_icon = "✦"
+    cli_name = "agy"
     expected_pane_cmds = ("agy",)
 
-    def is_installed(self) -> bool:
-        return find_cli_binary("agy", "AGY_BIN", (Path.home() / ".gemini" / "bin" / "agy",)) is not None
+    def binary_path(self) -> Path | None:
+        home = Path.home()
+        return find_cli_binary(
+            "agy",
+            "AGY_BIN",
+            (home / ".gemini" / "bin" / "agy", home / ".gemini" / "antigravity" / "bin" / "agy"),
+        )
+
+    def check_cli_status(self) -> dict[str, Any]:
+        bp = self.binary_path()
+        base: dict[str, Any] = {
+            "id": self.provider,
+            "brand_name": self.brand_name,
+            "brand_icon": self.brand_icon,
+            "cli_name": self.cli_name,
+            "installed": bp is not None,
+            "version": "",
+            "bin_path": _shorten_home_path(bp),
+            "logged_in": False,
+            "status": "not_installed",
+            "auth_method": "",
+            "hint": "服务器未安装 agy CLI",
+        }
+        if bp is None:
+            return base
+
+        rc_v, out_v, err_v = _run_cli_probe([str(bp), "--version"], timeout=3.0)
+        if rc_v == 0:
+            base["version"] = _parse_version_str(out_v or err_v)
+
+        home = Path.home()
+        logged_in = False
+        auth_method = ""
+        token_candidates = (
+            home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token",
+            home / ".gemini" / "jetski-standalone-oauth-token",
+            home / ".gemini" / "oauth_creds.json",
+        )
+        for tp in token_candidates:
+            try:
+                if tp.is_file() and tp.stat().st_size > 20:
+                    logged_in = True
+                    auth_method = "oauth"
+                    break
+            except OSError:
+                continue
+        if not logged_in and any(os.environ.get(k) for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY")):
+            logged_in = True
+            auth_method = "api_key"
+
+        base["logged_in"] = logged_in
+        base["auth_method"] = auth_method
+        base["status"] = "ready" if logged_in else "not_logged_in"
+        base["hint"] = "" if logged_in else "请在终端运行 agy 完成登录授权"
+        return base
 
     def capabilities(self) -> dict[str, Any]:
         return {
@@ -1029,10 +1203,70 @@ class CodexAdapter(BaseAgentAdapter):
     provider = "codex"
     brand_name = "Codex"
     brand_icon = "◈"
+    cli_name = "codex"
     expected_pane_cmds = ("codex", "node")
 
-    def is_installed(self) -> bool:
-        return find_cli_binary("codex", "CODEX_BIN") is not None
+    def binary_path(self) -> Path | None:
+        return find_cli_binary("codex", "CODEX_BIN")
+
+    def check_cli_status(self) -> dict[str, Any]:
+        bp = self.binary_path()
+        base: dict[str, Any] = {
+            "id": self.provider,
+            "brand_name": self.brand_name,
+            "brand_icon": self.brand_icon,
+            "cli_name": self.cli_name,
+            "installed": bp is not None,
+            "version": "",
+            "bin_path": _shorten_home_path(bp),
+            "logged_in": False,
+            "status": "not_installed",
+            "auth_method": "",
+            "hint": "服务器未安装 codex CLI",
+        }
+        if bp is None:
+            return base
+
+        rc_v, out_v, err_v = _run_cli_probe([str(bp), "--version"], timeout=3.0)
+        if rc_v == 0:
+            base["version"] = _parse_version_str(out_v or err_v)
+
+        logged_in = False
+        auth_method = ""
+
+        # 1. Official `codex login status` probe
+        rc_a, out_a, err_a = _run_cli_probe([str(bp), "login", "status"], timeout=4.0)
+        combined = f"{out_a} {err_a}".lower()
+        if rc_a == 0 and "logged in" in combined:
+            logged_in = True
+            auth_method = "ChatGPT" if "chatgpt" in combined else ("API Key" if "api" in combined else "oauth")
+
+        # 2. Fallback: ~/.codex/auth.json or OPENAI_API_KEY
+        if not logged_in:
+            if os.environ.get("OPENAI_API_KEY"):
+                logged_in = True
+                auth_method = "API Key"
+            else:
+                auth_p = Path.home() / ".codex" / "auth.json"
+                if auth_p.is_file() and auth_p.stat().st_size > 20:
+                    try:
+                        ad = json.loads(auth_p.read_text(encoding="utf-8", errors="replace"))
+                        if isinstance(ad, dict):
+                            toks = ad.get("tokens") if isinstance(ad.get("tokens"), dict) else {}
+                            if toks.get("access_token") or toks.get("refresh_token"):
+                                logged_in = True
+                                auth_method = str(ad.get("auth_mode") or "oauth")
+                            elif ad.get("OPENAI_API_KEY"):
+                                logged_in = True
+                                auth_method = "API Key"
+                    except Exception:
+                        pass
+
+        base["logged_in"] = logged_in
+        base["auth_method"] = auth_method
+        base["status"] = "ready" if logged_in else "not_logged_in"
+        base["hint"] = "" if logged_in else "请在终端运行 codex login 完成登录"
+        return base
 
     def capabilities(self) -> dict[str, Any]:
         return {

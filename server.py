@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import collections
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 import http.cookies
@@ -4159,6 +4160,9 @@ class SessionManager:
         self._sessions: dict[str, SessionRuntime] = {}
         self._stop_event = threading.Event()
         self._last_discovery_at = 0.0
+        self._providers_lock = threading.Lock()
+        self._providers_cache: dict[str, Any] | None = None
+        self._providers_checked_at = 0.0
         self.default_session_id = sanitize_session_id(SESSION_TITLE) if SESSION_TITLE else ""
 
         self._seed_primary_session()
@@ -4394,6 +4398,64 @@ class SessionManager:
             for a in self.adapters
         ]
 
+    def check_providers(self, force: bool = False) -> dict[str, Any]:
+        now = time.monotonic()
+        with self._providers_lock:
+            if self._providers_cache is not None:
+                age = now - self._providers_checked_at
+                if (not force and age < 60.0) or (force and age < 2.0):
+                    cached = dict(self._providers_cache)
+                    with self._lock:
+                        counts: dict[str, int] = {}
+                        for r in self._sessions.values():
+                            if r.alive:
+                                counts[r.provider] = counts.get(r.provider, 0) + 1
+                    cached["providers"] = [
+                        {**p, "active_sessions": counts.get(p["id"], 0)}
+                        for p in cached.get("providers", [])
+                    ]
+                    return cached
+
+        with ThreadPoolExecutor(max_workers=max(1, len(self.adapters))) as ex:
+            futs = [ex.submit(a.check_cli_status) for a in self.adapters]
+            results = []
+            for a, fut in zip(self.adapters, futs):
+                try:
+                    results.append(fut.result(timeout=6.0))
+                except Exception:
+                    results.append(
+                        {
+                            "id": a.provider,
+                            "brand_name": a.brand_name,
+                            "brand_icon": a.brand_icon,
+                            "cli_name": a.cli_name or a.provider,
+                            "installed": a.is_installed(),
+                            "version": "",
+                            "bin_path": "",
+                            "logged_in": False,
+                            "status": "not_installed" if not a.is_installed() else "not_logged_in",
+                            "auth_method": "",
+                            "hint": "检测超时，请稍后重试",
+                        }
+                    )
+
+        with self._lock:
+            counts = {}
+            for r in self._sessions.values():
+                if r.alive:
+                    counts[r.provider] = counts.get(r.provider, 0) + 1
+        for p in results:
+            p["active_sessions"] = counts.get(p["id"], 0)
+
+        payload = {
+            "checked_at": time.strftime("%H:%M:%S"),
+            "providers": results,
+        }
+        with self._providers_lock:
+            self._providers_cache = dict(payload)
+            self._providers_checked_at = time.monotonic()
+        return payload
+
     def list_sessions(self, force: bool = False) -> dict[str, Any]:
         self.discover(force=force)
         now = time.monotonic()
@@ -4492,17 +4554,12 @@ class SessionManager:
                 "error": f"目录不存在：{cwd_path}",
             }
 
-        env_bin_map = {
-            "claude": ("CLAUDE_BIN", "claude"),
-            "agy": ("AGY_BIN", "agy"),
-            "codex": ("CODEX_BIN", "codex"),
-        }
-        env_key, bin_name = env_bin_map[prov]
-        agent_bin = find_cli_binary(bin_name, env_key=env_key)
+        adapter = self._get_adapter(prov)
+        agent_bin = adapter.binary_path()
         if not agent_bin or not agent_bin.is_file():
             return HTTPStatus.BAD_REQUEST, {
                 "ok": False,
-                "error": f"未在本机找到 {prov} 可执行文件，请先安装 {bin_name} CLI",
+                "error": f"未在本机找到 {prov} 可执行文件，请先安装 {adapter.cli_name or prov} CLI",
             }
 
         # Reject duplicate tmux session name
@@ -5559,6 +5616,11 @@ def make_handler(
             if path == "/api/update/status":
                 force = (qs.get("force", ["0"])[0] == "1")
                 self._send_json(updater.check(force=force))
+                return
+
+            if path == "/api/providers":
+                force = (qs.get("force", ["0"])[0] == "1")
+                self._send_json(manager.check_providers(force=force))
                 return
 
             rt = self._resolve_session(qs)

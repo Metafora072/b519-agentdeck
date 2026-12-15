@@ -851,6 +851,56 @@
     font-size: 13.5px; font-weight: 600; cursor: pointer; transition: filter .15s;
   }
   .empty-welcome-cta:hover { filter: brightness(1.06); }
+  .prov-box {
+    margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: var(--text-muted);
+  }
+  .prov-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .prov-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;
+  }
+  .prov-item {
+    border: 1px solid var(--border); background: var(--bg-card); border-radius: 9px;
+    padding: 7px 9px; display: flex; flex-direction: column; gap: 3px; text-align: left;
+  }
+  .prov-item-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .prov-name {
+    font-weight: 600; font-size: 12px; color: var(--text);
+    display: inline-flex; align-items: center; gap: 4px;
+  }
+  .prov-badge {
+    font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; white-space: nowrap;
+  }
+  .prov-badge.ready { background: color-mix(in srgb, #2e9e5b 14%, transparent); color: #2e9e5b; }
+  .prov-badge.warn { background: color-mix(in srgb, #d97706 16%, transparent); color: #d97706; }
+  .prov-badge.off { background: color-mix(in srgb, var(--text-muted) 14%, transparent); color: var(--text-muted); }
+  .prov-meta { font-size: 10.5px; color: var(--text-muted); font-family: var(--mono); }
+  .prov-hint { font-size: 10.5px; color: #d97706; line-height: 1.4; }
+  .prov-dot {
+    display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-left: 4px;
+    vertical-align: middle; background: var(--text-muted);
+  }
+  .prov-dot.ready { background: #2e9e5b; }
+  .prov-dot.warn { background: #d97706; }
+  .prov-dot.off { background: var(--text-muted); opacity: .55; }
+  .modal-prov-hint {
+    margin-top: 6px; font-size: 11.5px; line-height: 1.45; padding: 6px 9px;
+    border-radius: 8px; border: 1px solid var(--border); background: var(--bg-soft);
+    color: var(--text-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .modal-prov-hint.ready { color: #2e9e5b; border-color: color-mix(in srgb, #2e9e5b 35%, var(--border)); }
+  .modal-prov-hint.warn { color: #d97706; border-color: color-mix(in srgb, #d97706 40%, var(--border)); }
+  .modal-prov-hint.off { color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, var(--border)); }
+  .welcome-prov-wrap {
+    margin: 14px 0 18px; text-align: left;
+  }
+  @media (max-width: 640px) {
+    .prov-grid { grid-template-columns: 1fr; }
+  }
   .typo-opt:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
   .typo-opt.active {
     background: var(--accent-soft); border-color: var(--accent);
@@ -1758,12 +1808,16 @@
     </div>
     <form id="newSessionForm">
       <div class="modal-field">
-        <div class="modal-label"><span>Agent 类型</span></div>
-        <div class="typo-seg cols3">
-          <button type="button" class="typo-opt active" data-new-prov="claude">✳ Claude</button>
-          <button type="button" class="typo-opt" data-new-prov="agy">✦ Gemini</button>
-          <button type="button" class="typo-opt" data-new-prov="codex">◈ Codex</button>
+        <div class="modal-label">
+          <span>Agent 类型</span>
+          <button type="button" id="modalRecheckProvBtn" class="typo-reset" style="font-size:11px">检测状态</button>
         </div>
+        <div class="typo-seg cols3">
+          <button type="button" class="typo-opt active" data-new-prov="claude">✳ Claude<span class="prov-dot" data-prov-dot="claude"></span></button>
+          <button type="button" class="typo-opt" data-new-prov="agy">✦ Gemini<span class="prov-dot" data-prov-dot="agy"></span></button>
+          <button type="button" class="typo-opt" data-new-prov="codex">◈ Codex<span class="prov-dot" data-prov-dot="codex"></span></button>
+        </div>
+        <div id="newSessProvHint" class="modal-prov-hint" style="display:none"></div>
       </div>
       <div class="modal-field">
         <div class="modal-label"><span>会话名称</span><span style="font-weight:400;opacity:.8">留空自动命名</span></div>
@@ -1926,6 +1980,7 @@
       </div>
       <div id="resGrid" class="res-grid">加载中...</div>
       <div id="resSparkRow" class="res-spark-row"></div>
+      <div id="resProvidersBox" class="prov-box"></div>
       <div id="resUpdateBox" class="update-box"></div>
     </div>
 
@@ -2067,6 +2122,9 @@
     homeDir: '',
     presetDirs: [],
     installedProviders: [],
+    providerStatus: [],
+    providerCheckedAt: '',
+    providerChecking: false,
     appVersion: '1.0.0',
     updateInfo: null,
     updating: false,
@@ -2938,7 +2996,116 @@
         ${renderSparkline(state.rssHistory)}
       </div>
     `;
+    renderProvidersBox();
     renderUpdateBox();
+  }
+
+  function renderProviderCardsHtml(items) {
+    if (!items || !items.length) {
+      return '<div style="font-size:11.5px;color:var(--text-muted)">正在检测本机 Claude / Gemini (agy) / Codex 安装与登录状态...</div>';
+    }
+    return `<div class="prov-grid">${items.map((p) => {
+      const stCls = p.status === 'ready' ? 'ready' : (p.status === 'not_logged_in' ? 'warn' : 'off');
+      const stLabel = p.status === 'ready' ? '✓ 已登录' : (p.status === 'not_logged_in' ? '⚠ 未登录' : '✗ 未安装');
+      const metaBits = [];
+      if (p.version) metaBits.push('v' + p.version);
+      if (p.auth_method) metaBits.push(p.auth_method);
+      else if (p.installed && p.bin_path) metaBits.push(p.bin_path);
+      return `
+        <div class="prov-item">
+          <div class="prov-item-top">
+            <span class="prov-name"><span style="color:var(--accent)">${escHtml(p.brand_icon || '✳')}</span>${escHtml(p.brand_name || p.id)}</span>
+            <span class="prov-badge ${stCls}">${stLabel}</span>
+          </div>
+          ${metaBits.length ? `<div class="prov-meta">${escHtml(metaBits.join(' · '))}</div>` : ''}
+          ${p.hint ? `<div class="prov-hint">${escHtml(p.hint)}</div>` : ''}
+        </div>
+      `;
+    }).join('')}</div>`;
+  }
+
+  function renderProvidersBox() {
+    const box = $('resProvidersBox');
+    if (box) {
+      const ts = state.providerCheckedAt ? `检测于 ${escHtml(state.providerCheckedAt)}` : '';
+      box.innerHTML = `
+        <div class="prov-head">
+          <span><b style="color:var(--text)">Agent CLI 检测</b>（安装与登录状态）${ts ? ` · ${ts}` : ''}</span>
+          <button type="button" class="update-btn" id="recheckProvBtn" ${state.providerChecking ? 'disabled' : ''}>${state.providerChecking ? '检测中...' : '重新检测'}</button>
+        </div>
+        ${renderProviderCardsHtml(state.providerStatus)}
+      `;
+      const btn = $('recheckProvBtn');
+      if (btn) btn.addEventListener('click', () => loadProviderStatus(true, true));
+    }
+    const wBox = $('welcomeProvCards');
+    if (wBox) {
+      wBox.innerHTML = renderProviderCardsHtml(state.providerStatus);
+    }
+    syncModalProviderHints();
+  }
+
+  function syncModalProviderHints() {
+    const items = state.providerStatus || [];
+    const byId = Object.fromEntries(items.map((p) => [p.id, p]));
+    document.querySelectorAll('[data-prov-dot]').forEach((dot) => {
+      const p = byId[dot.dataset.provDot];
+      if (!p) {
+        dot.className = 'prov-dot';
+        return;
+      }
+      dot.className = 'prov-dot ' + (p.status === 'ready' ? 'ready' : (p.status === 'not_logged_in' ? 'warn' : 'off'));
+    });
+    const hintEl = $('newSessProvHint');
+    if (!hintEl) return;
+    const cur = byId[newSessState.provider];
+    if (!cur) {
+      hintEl.style.display = 'none';
+      return;
+    }
+    hintEl.style.display = '';
+    if (cur.status === 'ready') {
+      hintEl.className = 'modal-prov-hint ready';
+      const vTxt = cur.version ? ` v${cur.version}` : '';
+      const aTxt = cur.auth_method ? ` · ${cur.auth_method}` : '';
+      hintEl.textContent = `✓ ${cur.cli_name || cur.id}${vTxt} 已安装且已登录${aTxt}`;
+    } else if (cur.status === 'not_logged_in') {
+      hintEl.className = 'modal-prov-hint warn';
+      const vTxt = cur.version ? ` v${cur.version}` : '';
+      hintEl.textContent = `⚠ ${cur.cli_name || cur.id}${vTxt} 已安装但未登录：${cur.hint || '请先在终端完成登录'}`;
+    } else {
+      hintEl.className = 'modal-prov-hint off';
+      hintEl.textContent = `✗ ${cur.hint || '服务器未安装该 CLI'}`;
+    }
+  }
+
+  async function loadProviderStatus(force = false, toast = false) {
+    if (state.providerChecking) return;
+    state.providerChecking = true;
+    renderProvidersBox();
+    try {
+      const data = await apiFetch('/api/providers' + (force ? '?force=1' : ''));
+      if (Array.isArray(data.providers)) {
+        state.providerStatus = data.providers;
+        state.installedProviders = data.providers.map((p) => ({
+          id: p.id,
+          brand_name: p.brand_name,
+          brand_icon: p.brand_icon,
+          installed: p.installed,
+        }));
+      }
+      if (data.checked_at) state.providerCheckedAt = data.checked_at;
+      if (toast) {
+        const readyCnt = (state.providerStatus || []).filter((p) => p.status === 'ready').length;
+        showToast(`CLI 检测完成：${readyCnt}/${(state.providerStatus || []).length} 已安装且已登录`);
+      }
+    } catch {
+      if (toast) showToast('检测 Agent CLI 状态失败', true);
+    } finally {
+      state.providerChecking = false;
+      renderProvidersBox();
+      syncModalProvidersAndPresets();
+    }
   }
 
   function renderUpdateBox() {
@@ -3628,12 +3795,21 @@
     streamEl.innerHTML = `
       <div class="empty-welcome">
         <h3>欢迎使用 AgentDeck</h3>
-        <p>当前未检测到运行中的 Claude / Gemini (agy) / Codex tmux 会话。<br>你可以直接点击下方按钮在服务器新建独立 tmux 会话，或在终端里启动任意 CLI 后自动接入。</p>
+        <p>当前未检测到运行中的 tmux 会话。点击下方按钮可直接新建，或在服务器终端启动任意 Agent CLI 自动接入。</p>
+        <div class="welcome-prov-wrap">
+          <div class="prov-head" style="margin-bottom:6px">
+            <span style="font-size:12px;font-weight:600;color:var(--text)">服务器 Agent CLI 状态</span>
+            <button type="button" class="update-btn" id="welcomeRecheckBtn">重新检测</button>
+          </div>
+          <div id="welcomeProvCards">${renderProviderCardsHtml(state.providerStatus)}</div>
+        </div>
         <button type="button" class="empty-welcome-cta" id="welcomeNewSessBtn">+ 新建会话</button>
       </div>
     `;
     const btn = $('welcomeNewSessBtn');
     if (btn) btn.addEventListener('click', openNewSessionModal);
+    const rbtn = $('welcomeRecheckBtn');
+    if (rbtn) rbtn.addEventListener('click', () => loadProviderStatus(true, true));
     state.composer = { enabled: false, ready: false, draft: '', suggestion: '', error: '请先新建或启动一个 tmux 会话', state: 'idle', summary: '', busy_started_at: null, queue: [] };
     renderComposer();
   }
@@ -5483,6 +5659,10 @@
     $('newSessErr').textContent = '';
     $('newSessName').value = '';
     syncModalProvidersAndPresets();
+    syncModalProviderHints();
+    if (!state.providerStatus.length) {
+      loadProviderStatus(false, false);
+    }
     hideCwdSuggest();
     fetchCwdSuggest(cwdInput ? cwdInput.value : (state.homeDir || '~'), false);
     newSessModal.classList.add('show');
@@ -5520,8 +5700,12 @@
       document.querySelectorAll('[data-new-prov]').forEach((x) => {
         x.classList.toggle('active', x.dataset.newProv === newSessState.provider);
       });
+      syncModalProviderHints();
     });
   });
+  if ($('modalRecheckProvBtn')) {
+    $('modalRecheckProvBtn').addEventListener('click', () => loadProviderStatus(true, true));
+  }
   document.querySelectorAll('[data-new-perm]').forEach((b) => {
     b.addEventListener('click', () => {
       newSessState.permission_mode = b.dataset.newPerm === 'auto' ? 'auto' : 'default';
@@ -5747,6 +5931,7 @@
       renderEmptyWelcome();
     }
     checkUpdates(false, false);
+    loadProviderStatus(false, false);
     if (state.sessionsTimer) clearInterval(state.sessionsTimer);
     state.sessionsTimer = setInterval(async () => {
       if (document.visibilityState === 'hidden') return;
