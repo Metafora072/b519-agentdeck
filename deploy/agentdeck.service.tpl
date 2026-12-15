@@ -13,7 +13,7 @@ Restart=on-failure
 RestartSec=2
 KillMode=process
 MemoryMax=1G
-TasksMax=96
+TasksMax=256
 StandardOutput=journal
 StandardError=journal
 

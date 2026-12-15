@@ -11,6 +11,7 @@ Supported CLI agents running inside tmux:
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -871,22 +872,10 @@ class ClaudeAdapter(BaseAgentAdapter):
         logged_in = False
         auth_method = ""
 
-        # 1. Official `claude auth status` JSON probe
-        rc_a, out_a, _err_a = _run_cli_probe([str(bp), "auth", "status"], timeout=4.0)
-        if out_a:
-            try:
-                st = json.loads(out_a)
-                if isinstance(st, dict) and st.get("loggedIn") is True:
-                    logged_in = True
-                    auth_method = str(st.get("authMethod") or "oauth")
-            except Exception:
-                pass
-
-        # 2. Fallback: local credentials / settings / env (never reads or exposes secret values)
-        if not logged_in:
-            if any(os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")):
-                logged_in = True
-                auth_method = "env"
+        # 1. Fast local file / env check first (zero subprocess overhead)
+        if any(os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")):
+            logged_in = True
+            auth_method = "env"
         if not logged_in:
             cfg_dirs = []
             env_cfg = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
@@ -917,6 +906,18 @@ class ClaudeAdapter(BaseAgentAdapter):
                                 break
                     except Exception:
                         pass
+
+        # 2. Official `claude auth status` JSON probe (checks system keyring / alternative stores)
+        if not logged_in:
+            rc_a, out_a, _err_a = _run_cli_probe([str(bp), "auth", "status"], timeout=4.0)
+            if out_a:
+                try:
+                    st = json.loads(out_a)
+                    if isinstance(st, dict) and st.get("loggedIn") is True:
+                        logged_in = True
+                        auth_method = str(st.get("authMethod") or "oauth")
+                except Exception:
+                    pass
 
         base["logged_in"] = logged_in
         base["auth_method"] = auth_method
@@ -1234,33 +1235,34 @@ class CodexAdapter(BaseAgentAdapter):
         logged_in = False
         auth_method = ""
 
-        # 1. Official `codex login status` probe
-        rc_a, out_a, err_a = _run_cli_probe([str(bp), "login", "status"], timeout=4.0)
-        combined = f"{out_a} {err_a}".lower()
-        if rc_a == 0 and "logged in" in combined:
+        # 1. Fast local check: ~/.codex/auth.json or OPENAI_API_KEY (zero subprocess threads)
+        if os.environ.get("OPENAI_API_KEY"):
             logged_in = True
-            auth_method = "ChatGPT" if "chatgpt" in combined else ("API Key" if "api" in combined else "oauth")
+            auth_method = "API Key"
+        else:
+            auth_p = Path.home() / ".codex" / "auth.json"
+            if auth_p.is_file() and auth_p.stat().st_size > 20:
+                try:
+                    ad = json.loads(auth_p.read_text(encoding="utf-8", errors="replace"))
+                    if isinstance(ad, dict):
+                        toks = ad.get("tokens") if isinstance(ad.get("tokens"), dict) else {}
+                        if toks.get("access_token") or toks.get("refresh_token"):
+                            logged_in = True
+                            am = str(ad.get("auth_mode") or "oauth")
+                            auth_method = "ChatGPT" if am.lower() == "chatgpt" else am
+                        elif ad.get("OPENAI_API_KEY"):
+                            logged_in = True
+                            auth_method = "API Key"
+                except Exception:
+                    pass
 
-        # 2. Fallback: ~/.codex/auth.json or OPENAI_API_KEY
+        # 2. Fallback: official `codex login status` probe (e.g. keyring auth)
         if not logged_in:
-            if os.environ.get("OPENAI_API_KEY"):
+            rc_a, out_a, err_a = _run_cli_probe([str(bp), "login", "status"], timeout=4.0)
+            combined = f"{out_a} {err_a}".lower()
+            if rc_a == 0 and "logged in" in combined:
                 logged_in = True
-                auth_method = "API Key"
-            else:
-                auth_p = Path.home() / ".codex" / "auth.json"
-                if auth_p.is_file() and auth_p.stat().st_size > 20:
-                    try:
-                        ad = json.loads(auth_p.read_text(encoding="utf-8", errors="replace"))
-                        if isinstance(ad, dict):
-                            toks = ad.get("tokens") if isinstance(ad.get("tokens"), dict) else {}
-                            if toks.get("access_token") or toks.get("refresh_token"):
-                                logged_in = True
-                                auth_method = str(ad.get("auth_mode") or "oauth")
-                            elif ad.get("OPENAI_API_KEY"):
-                                logged_in = True
-                                auth_method = "API Key"
-                    except Exception:
-                        pass
+                auth_method = "ChatGPT" if "chatgpt" in combined else ("API Key" if "api" in combined else "oauth")
 
         base["logged_in"] = logged_in
         base["auth_method"] = auth_method

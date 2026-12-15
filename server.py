@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import base64
 import collections
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 import http.cookies
@@ -4416,28 +4415,27 @@ class SessionManager:
                     ]
                     return cached
 
-        with ThreadPoolExecutor(max_workers=max(1, len(self.adapters))) as ex:
-            futs = [ex.submit(a.check_cli_status) for a in self.adapters]
-            results = []
-            for a, fut in zip(self.adapters, futs):
-                try:
-                    results.append(fut.result(timeout=6.0))
-                except Exception:
-                    results.append(
-                        {
-                            "id": a.provider,
-                            "brand_name": a.brand_name,
-                            "brand_icon": a.brand_icon,
-                            "cli_name": a.cli_name or a.provider,
-                            "installed": a.is_installed(),
-                            "version": "",
-                            "bin_path": "",
-                            "logged_in": False,
-                            "status": "not_installed" if not a.is_installed() else "not_logged_in",
-                            "auth_method": "",
-                            "hint": "检测超时，请稍后重试",
-                        }
-                    )
+        # Run CLI probes sequentially to stay well within strict systemd TasksMax limits
+        results = []
+        for a in self.adapters:
+            try:
+                results.append(a.check_cli_status())
+            except Exception:
+                results.append(
+                    {
+                        "id": a.provider,
+                        "brand_name": a.brand_name,
+                        "brand_icon": a.brand_icon,
+                        "cli_name": a.cli_name or a.provider,
+                        "installed": a.is_installed(),
+                        "version": "",
+                        "bin_path": "",
+                        "logged_in": False,
+                        "status": "not_installed" if not a.is_installed() else "not_logged_in",
+                        "auth_method": "",
+                        "hint": "检测失败，请稍后重试",
+                    }
+                )
 
         with self._lock:
             counts = {}
@@ -4978,7 +4976,10 @@ class UpdateManager:
             if r_st.returncode == 0:
                 res["dirty"] = bool(r_st.stdout.strip())
 
-            r_fetch = self._run_git(["fetch", "--quiet", "origin"], timeout=12.0)
+            r_fetch = self._run_git(
+                ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=4", "fetch", "--quiet", "origin"],
+                timeout=6.0,
+            )
             if r_fetch.returncode != 0:
                 res["offline"] = True
                 res["error"] = (r_fetch.stderr or "无法连接远端仓库").strip()[:160]
