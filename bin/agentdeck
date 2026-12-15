@@ -1,0 +1,434 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve real install directory even when invoked via ~/.local/bin/agentdeck symlink
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+APP_DIR="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+CONFIG_DIR="${AGENTDECK_CONFIG_DIR:-$HOME/.config/agentdeck}"
+DATA_DIR="${AGENTDECK_DATA_DIR:-$HOME/.cache/agentdeck}"
+CONFIG_FILE="$CONFIG_DIR/config.env"
+PASSCODE_FILE="$CONFIG_DIR/passcode"
+TUNNEL_ENV_FILE="$CONFIG_DIR/tunnel.env"
+PID_FILE="$DATA_DIR/agentdeck.pid"
+LOG_FILE="$DATA_DIR/agentdeck.log"
+SERVICE_NAME="agentdeck.service"
+TUNNEL_SERVICE="agentdeck-tunnel.service"
+SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
+CLOUDFLARED_BIN="$HOME/.local/bin/cloudflared"
+
+# Load user config if present
+if [[ -f "$CONFIG_FILE" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$CONFIG_FILE"
+  set +a
+fi
+
+PORT="${VIEWER_PORT:-3718}"
+HOST="${VIEWER_HOST:-127.0.0.1}"
+VERSION="$(cat "$APP_DIR/VERSION" 2>/dev/null || echo '1.0.0')"
+
+c_green() { printf '\033[32m%s\033[0m' "$*"; }
+c_yellow() { printf '\033[33m%s\033[0m' "$*"; }
+c_red() { printf '\033[31m%s\033[0m' "$*"; }
+c_bold() { printf '\033[1m%s\033[0m' "$*"; }
+
+has_systemd_user() {
+  command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1
+}
+
+is_daemon_running() {
+  if [[ -f "$PID_FILE" ]]; then
+    local pid
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ -n "$pid" && -d "/proc/$pid" ]]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+find_cloudflared() {
+  if [[ -x "$CLOUDFLARED_BIN" ]]; then
+    echo "$CLOUDFLARED_BIN"
+    return 0
+  fi
+  if command -v cloudflared >/dev/null 2>&1; then
+    command -v cloudflared
+    return 0
+  fi
+  return 1
+}
+
+ensure_cloudflared() {
+  local bin
+  if bin="$(find_cloudflared)"; then
+    echo "$bin"
+    return 0
+  fi
+  local arch url
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64|amd64) url="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64" ;;
+    aarch64|arm64) url="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64" ;;
+    *)
+      echo "$(c_red '不支持的 CPU 架构:') $arch，请手动安装 cloudflared。" >&2
+      return 1
+      ;;
+  esac
+  mkdir -p "$HOME/.local/bin"
+  echo "未检测到 cloudflared，正在自动下载官方二进制到 $CLOUDFLARED_BIN（无需 root）..." >&2
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$url" -o "$CLOUDFLARED_BIN.tmp"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$CLOUDFLARED_BIN.tmp" "$url"
+  else
+    echo "$(c_red '缺少 curl 或 wget，无法自动下载 cloudflared')" >&2
+    return 1
+  fi
+  chmod +x "$CLOUDFLARED_BIN.tmp"
+  mv "$CLOUDFLARED_BIN.tmp" "$CLOUDFLARED_BIN"
+  echo "$(c_green '✓ cloudflared 已就绪:') $CLOUDFLARED_BIN" >&2
+  echo "$CLOUDFLARED_BIN"
+}
+
+cmd_start() {
+  mkdir -p "$DATA_DIR" "$CONFIG_DIR"
+  if has_systemd_user && [[ -f "$SYSTEMD_USER_DIR/$SERVICE_NAME" ]]; then
+    systemctl --user start "$SERVICE_NAME"
+    sleep 0.6
+    if systemctl --user is-active --quiet "$SERVICE_NAME"; then
+      echo "$(c_green '✓ AgentDeck 已启动') (systemd: $SERVICE_NAME, http://$HOST:$PORT)"
+      return 0
+    fi
+    echo "$(c_red '✗ 启动失败，请查看日志: agentdeck logs')" >&2
+    return 1
+  fi
+  if is_daemon_running; then
+    echo "AgentDeck 已在运行中 (PID $(cat "$PID_FILE"), http://$HOST:$PORT)"
+    return 0
+  fi
+  nohup python3 "$APP_DIR/server.py" >>"$LOG_FILE" 2>&1 &
+  echo $! >"$PID_FILE"
+  sleep 0.6
+  if is_daemon_running; then
+    echo "$(c_green '✓ AgentDeck 已启动') (daemon PID $(cat "$PID_FILE"), http://$HOST:$PORT)"
+  else
+    echo "$(c_red '✗ 启动失败，请查看日志:') $LOG_FILE" >&2
+    return 1
+  fi
+}
+
+cmd_stop() {
+  if has_systemd_user && [[ -f "$SYSTEMD_USER_DIR/$SERVICE_NAME" ]]; then
+    systemctl --user stop "$SERVICE_NAME" || true
+    echo "AgentDeck 已停止 ($SERVICE_NAME)"
+    return 0
+  fi
+  if is_daemon_running; then
+    local pid
+    pid="$(cat "$PID_FILE")"
+    kill "$pid" 2>/dev/null || true
+    rm -f "$PID_FILE"
+    echo "AgentDeck 已停止 (PID $pid)"
+  else
+    echo "AgentDeck 未在运行"
+  fi
+}
+
+cmd_restart() {
+  if has_systemd_user && [[ -f "$SYSTEMD_USER_DIR/$SERVICE_NAME" ]]; then
+    systemctl --user restart "$SERVICE_NAME"
+    sleep 0.6
+    if systemctl --user is-active --quiet "$SERVICE_NAME"; then
+      echo "$(c_green '✓ AgentDeck 已平滑重启') (http://$HOST:$PORT，不影响运行中的 tmux 会话)"
+      return 0
+    fi
+    echo "$(c_red '✗ 重启失败，请查看日志: agentdeck logs')" >&2
+    return 1
+  fi
+  cmd_stop
+  cmd_start
+}
+
+cmd_status() {
+  echo "$(c_bold "AgentDeck v$VERSION")  ($APP_DIR)"
+  echo "  配置目录: $CONFIG_DIR"
+  echo "  监听地址: http://$HOST:$PORT"
+  if has_systemd_user && [[ -f "$SYSTEMD_USER_DIR/$SERVICE_NAME" ]]; then
+    if systemctl --user is-active --quiet "$SERVICE_NAME"; then
+      echo "  服务状态: $(c_green '运行中') (systemd --user $SERVICE_NAME)"
+    else
+      echo "  服务状态: $(c_red '已停止') (systemd --user $SERVICE_NAME)"
+    fi
+  elif is_daemon_running; then
+    echo "  服务状态: $(c_green '运行中') (daemon PID $(cat "$PID_FILE"))"
+  else
+    echo "  服务状态: $(c_red '未运行')"
+  fi
+
+  # Health probe
+  if command -v curl >/dev/null 2>&1; then
+    local health
+    if health="$(curl -fsS --max-time 2 "http://$HOST:$PORT/api/health" 2>/dev/null)"; then
+      echo "  健康检查: $(c_green 'OK')  $health"
+    else
+      echo "  健康检查: $(c_yellow '无响应')"
+    fi
+  fi
+
+  # Detected CLIs
+  local clis=()
+  for c in claude agy codex; do
+    if command -v "$c" >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/$c" ]]; then
+      clis+=("$(c_green "$c")")
+    else
+      clis+=("$c(未装)")
+    fi
+  done
+  echo "  Agent CLI: ${clis[*]}"
+
+  # Tunnel status
+  if has_systemd_user && [[ -f "$SYSTEMD_USER_DIR/$TUNNEL_SERVICE" ]]; then
+    if systemctl --user is-active --quiet "$TUNNEL_SERVICE"; then
+      echo "  Cloudflare Tunnel: $(c_green '运行中') ($TUNNEL_SERVICE)"
+    else
+      echo "  Cloudflare Tunnel: $(c_yellow '已配置但未运行')"
+    fi
+  else
+    echo "  Cloudflare Tunnel: 未启用（可用 agentdeck share 或 agentdeck tunnel --token <TOKEN>）"
+  fi
+
+  # Git version info
+  if [[ -d "$APP_DIR/.git" ]]; then
+    local head_short branch
+    head_short="$(git -C "$APP_DIR" rev-parse --short HEAD 2>/dev/null || true)"
+    branch="$(git -C "$APP_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    echo "  Git 版本: $branch @ $head_short"
+  fi
+}
+
+cmd_url() {
+  local host_hint
+  host_hint="$(hostname -f 2>/dev/null || hostname 2>/dev/null || echo 'your-server')"
+  echo "$(c_bold '访问地址:')"
+  echo "  本机直连:     http://$HOST:$PORT"
+  echo "  SSH 端口转发: ssh -N -L $PORT:127.0.0.1:$PORT $(whoami)@$host_hint"
+  echo "                然后本地浏览器打开 http://127.0.0.1:$PORT"
+  echo "  临时公网预览: agentdeck share"
+  echo "  固定公网域名: agentdeck tunnel --token <CLOUDFLARE_TUNNEL_TOKEN>"
+}
+
+cmd_passcode() {
+  mkdir -p "$CONFIG_DIR"
+  if [[ $# -ge 1 && -n "${1:-}" ]]; then
+    printf '%s\n' "$1" >"$PASSCODE_FILE"
+    chmod 600 "$PASSCODE_FILE"
+    echo "$(c_green '✓ 访问口令已更新')（即时生效，无需重启）"
+    return 0
+  fi
+  if [[ -f "$PASSCODE_FILE" ]]; then
+    echo "口令文件: $PASSCODE_FILE"
+    echo "当前口令: $(cat "$PASSCODE_FILE")"
+    echo "修改方式: agentdeck passcode <新口令>"
+  else
+    echo "尚未设置访问口令。设置方式: agentdeck passcode <新口令>"
+  fi
+}
+
+cmd_update() {
+  if [[ ! -d "$APP_DIR/.git" ]]; then
+    echo "$(c_red '当前目录不是 git 仓库，无法自动更新:') $APP_DIR" >&2
+    return 1
+  fi
+  if [[ -n "$(git -C "$APP_DIR" status --porcelain)" ]]; then
+    echo "$(c_red '本地代码有未提交修改，已中止更新，请先检查 git status')" >&2
+    return 1
+  fi
+  local old_head new_head
+  old_head="$(git -C "$APP_DIR" rev-parse HEAD)"
+  echo "正在从 GitHub 拉取最新更新..."
+  GIT_TERMINAL_PROMPT=0 git -C "$APP_DIR" fetch --quiet origin
+  GIT_TERMINAL_PROMPT=0 git -C "$APP_DIR" pull --ff-only
+  new_head="$(git -C "$APP_DIR" rev-parse HEAD)"
+  if [[ "$old_head" == "$new_head" ]]; then
+    echo "$(c_green '✓ 已是最新版本') (v$(cat "$APP_DIR/VERSION" 2>/dev/null || echo "$VERSION") @ ${new_head:0:7})"
+    return 0
+  fi
+  if ! python3 -m py_compile "$APP_DIR/server.py" "$APP_DIR/adapters.py" "$APP_DIR/statusline.py"; then
+    echo "$(c_red '✗ 语法检查失败，正在自动回滚...')" >&2
+    git -C "$APP_DIR" reset --hard "$old_head"
+    return 1
+  fi
+  echo "$(c_green "✓ 已更新 ${old_head:0:7} -> ${new_head:0:7}") (v$(cat "$APP_DIR/VERSION" 2>/dev/null || echo "$VERSION"))"
+  cmd_restart
+}
+
+cmd_tunnel() {
+  local action="help"
+  local token=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --token)
+        action="setup"
+        token="${2:-}"
+        shift 2
+        ;;
+      --status)
+        action="status"
+        shift
+        ;;
+      --stop)
+        action="stop"
+        shift
+        ;;
+      *)
+        shift
+        ;;
+    esac
+  done
+
+  case "$action" in
+    status)
+      if has_systemd_user && [[ -f "$SYSTEMD_USER_DIR/$TUNNEL_SERVICE" ]]; then
+        systemctl --user status "$TUNNEL_SERVICE" --no-pager || true
+      else
+        echo "尚未配置固定 Cloudflare Tunnel。"
+      fi
+      ;;
+    stop)
+      if has_systemd_user && [[ -f "$SYSTEMD_USER_DIR/$TUNNEL_SERVICE" ]]; then
+        systemctl --user disable --now "$TUNNEL_SERVICE" || true
+        echo "已停止 $TUNNEL_SERVICE"
+      else
+        echo "未运行 $TUNNEL_SERVICE"
+      fi
+      ;;
+    setup)
+      if [[ -z "$token" ]]; then
+        echo "$(c_red '请提供 --token <CLOUDFLARE_TUNNEL_TOKEN>')" >&2
+        return 1
+      fi
+      local cf_bin
+      cf_bin="$(ensure_cloudflared)"
+      mkdir -p "$CONFIG_DIR" "$SYSTEMD_USER_DIR"
+      printf 'TUNNEL_TOKEN=%s\n' "$token" >"$TUNNEL_ENV_FILE"
+      chmod 600 "$TUNNEL_ENV_FILE"
+      if has_systemd_user; then
+        sed \
+          -e "s|__CONFIG_DIR__|$CONFIG_DIR|g" \
+          -e "s|__CLOUDFLARED__|$cf_bin|g" \
+          "$APP_DIR/deploy/agentdeck-tunnel.service.tpl" >"$SYSTEMD_USER_DIR/$TUNNEL_SERVICE"
+        systemctl --user daemon-reload
+        systemctl --user enable --now "$TUNNEL_SERVICE"
+        sleep 1
+        if systemctl --user is-active --quiet "$TUNNEL_SERVICE"; then
+          echo "$(c_green '✓ Cloudflare Tunnel 已启动并设为开机自启')"
+          echo "  请在 Cloudflare Zero Trust → Networks → Tunnels 中将您的域名指向 http://127.0.0.1:$PORT"
+          echo "  强烈建议同时在 Zero Trust → Access → Applications 中开启邮箱白名单保护！"
+        else
+          echo "$(c_red '✗ Tunnel 启动失败，请检查:') journalctl --user -u $TUNNEL_SERVICE -n 40" >&2
+          return 1
+        fi
+      else
+        echo "$(c_yellow '当前环境未启用 systemd --user，请手动运行或放入 tmux:')"
+        echo "  TUNNEL_TOKEN=... $cf_bin tunnel --no-autoupdate run"
+      fi
+      ;;
+    *)
+      echo "用法:"
+      echo "  agentdeck tunnel --token <TOKEN>   配置并常驻运行自有 Cloudflare Tunnel"
+      echo "  agentdeck tunnel --status          查看 Tunnel 运行状态"
+      echo "  agentdeck tunnel --stop            停止并禁用 Tunnel"
+      ;;
+  esac
+}
+
+cmd_share() {
+  if [[ ! -f "$PASSCODE_FILE" ]] || [[ -z "$(cat "$PASSCODE_FILE" 2>/dev/null)" ]]; then
+    echo "$(c_red '为防未授权公网访问，请先设置访问口令:') agentdeck passcode <口令>" >&2
+    return 1
+  fi
+  local cf_bin
+  cf_bin="$(ensure_cloudflared)"
+  echo "$(c_bold '正在启动 Cloudflare 临时公网预览（Ctrl+C 随时关闭）...')"
+  echo "本地目标: http://$HOST:$PORT（受访问口令保护）"
+  exec "$cf_bin" tunnel --no-autoupdate --url "http://$HOST:$PORT"
+}
+
+cmd_logs() {
+  if has_systemd_user && [[ -f "$SYSTEMD_USER_DIR/$SERVICE_NAME" ]]; then
+    if [[ "${1:-}" == "-f" ]]; then
+      exec journalctl --user -u "$SERVICE_NAME" -f
+    else
+      exec journalctl --user -u "$SERVICE_NAME" -n 80 --no-pager
+    fi
+  fi
+  if [[ -f "$LOG_FILE" ]]; then
+    if [[ "${1:-}" == "-f" ]]; then
+      exec tail -f "$LOG_FILE"
+    else
+      exec tail -n 80 "$LOG_FILE"
+    fi
+  fi
+  echo "暂无日志文件"
+}
+
+cmd_uninstall() {
+  echo "将停止并卸载 AgentDeck 服务（不会影响你的 tmux 会话及 Claude/Gemini/Codex 本地对话历史）。"
+  read -r -p "确认卸载? [y/N] " ans </dev/tty || ans="n"
+  if [[ ! "$ans" =~ ^[Yy]$ ]]; then
+    echo "已取消"
+    return 0
+  fi
+  if has_systemd_user; then
+    systemctl --user disable --now "$SERVICE_NAME" 2>/dev/null || true
+    systemctl --user disable --now "$TUNNEL_SERVICE" 2>/dev/null || true
+    rm -f "$SYSTEMD_USER_DIR/$SERVICE_NAME" "$SYSTEMD_USER_DIR/$TUNNEL_SERVICE"
+    systemctl --user daemon-reload 2>/dev/null || true
+  fi
+  cmd_stop || true
+  rm -f "$HOME/.local/bin/agentdeck"
+  rm -rf "$DATA_DIR"
+  echo "$(c_green '✓ 服务与缓存已移除')"
+  echo "如需彻底删除代码与口令配置，可手动执行:"
+  echo "  rm -rf \"$APP_DIR\" \"$CONFIG_DIR\""
+}
+
+usage() {
+  cat <<EOF
+AgentDeck v$VERSION — 多引擎终端 Coding Agent 实时 Web 控制台
+
+用法: agentdeck <command> [args]
+
+命令:
+  status                    查看服务状态、端口、已检测 Agent 与版本
+  start | stop | restart    启动 / 停止 / 平滑重启服务
+  update                    从 GitHub 拉取更新并热重启（零打断 tmux）
+  url                       显示本机地址与 SSH 端口转发命令
+  passcode [NEW]            查看或重置访问口令
+  tunnel --token <TOKEN>    配置常驻 Cloudflare Tunnel（自动安装 cloudflared）
+  tunnel --status | --stop  查看或停止 Cloudflare Tunnel
+  share                     启动零账号临时 HTTPS 公网链接（Quick Tunnel）
+  logs [-f]                 查看服务日志
+  uninstall                 卸载服务（保留所有 tmux 与对话历史）
+EOF
+}
+
+cmd="${1:-help}"
+shift || true
+case "$cmd" in
+  status)    cmd_status "$@" ;;
+  start)     cmd_start "$@" ;;
+  stop)      cmd_stop "$@" ;;
+  restart)   cmd_restart "$@" ;;
+  update)    cmd_update "$@" ;;
+  url)       cmd_url "$@" ;;
+  passcode)  cmd_passcode "$@" ;;
+  tunnel)    cmd_tunnel "$@" ;;
+  share)     cmd_share "$@" ;;
+  logs)      cmd_logs "$@" ;;
+  uninstall) cmd_uninstall "$@" ;;
+  -v|--version|version) echo "AgentDeck v$VERSION" ;;
+  -h|--help|help|*) usage ;;
+esac

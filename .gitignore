@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.tmp*
+.DS_Store
+sessions_cache/
+archives/
+statusline_*.json
+.env
+passcode
