@@ -17,10 +17,12 @@ import hashlib
 import hmac
 import http.cookies
 import json
+import mimetypes
 import os
 import queue
 import re
 import shlex
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -504,6 +506,91 @@ class TranscriptIndex:
 
         self._init_db()
         self.sync_once(broadcast=False)
+        if self.provider == "codex":
+            self._hydrate_codex_status()
+
+    def _apply_codex_rate_limits(self, rl: dict[str, Any]) -> None:
+        ext_upd: dict[str, Any] = {}
+        for src_k in ("primary", "secondary"):
+            w = rl.get(src_k)
+            if not isinstance(w, dict) or not isinstance(w.get("used_percent"), (int, float)):
+                continue
+            up = round(float(w["used_percent"]), 1)
+            wm = w.get("window_minutes")
+            if isinstance(wm, (int, float)) and wm > 0:
+                dst_k = "seven_day" if wm >= 1440 else "five_hour"
+            else:
+                dst_k = "five_hour" if src_k == "primary" else "seven_day"
+            ext_upd[dst_k] = {
+                "used_pct": up,
+                "remaining_pct": round(max(0.0, 100.0 - up), 1),
+                "resets_at": w.get("resets_at") or "",
+                "window_minutes": int(wm) if isinstance(wm, (int, float)) and wm > 0 else 0,
+            }
+        if ext_upd:
+            if "five_hour" not in ext_upd:
+                self._external_status.pop("five_hour", None)
+            if "seven_day" not in ext_upd:
+                self._external_status.pop("seven_day", None)
+            self._external_status.update(ext_upd)
+
+    def _hydrate_codex_status(self) -> None:
+        """Read tail of Codex rollout JSONL so model/ctx/quota are populated even on cached restart."""
+        if not self.jsonl_path or not self.jsonl_path.is_file():
+            return
+        try:
+            sz = self.jsonl_path.stat().st_size
+            read_bytes = min(sz, 384 * 1024)
+            with self.jsonl_path.open("rb") as f:
+                if sz > read_bytes:
+                    f.seek(sz - read_bytes)
+                    f.readline()  # align to next full JSONL line
+                raw = f.read().decode("utf-8", errors="replace")
+            for ln in raw.splitlines():
+                if not ln.strip():
+                    continue
+                if '"token_count"' not in ln and '"thread_settings_applied"' not in ln and '"configuration_update"' not in ln and '"turn_context"' not in ln:
+                    continue
+                try:
+                    d = json.loads(ln)
+                except Exception:
+                    continue
+                t = str(d.get("type") or "")
+                pl = d.get("payload")
+                if not isinstance(pl, dict):
+                    continue
+                if t == "turn_context":
+                    if pl.get("model"):
+                        self.runtime_model = str(pl["model"])
+                    if pl.get("effort"):
+                        self.runtime_effort = str(pl["effort"])
+                elif t == "event_msg":
+                    pt = str(pl.get("type") or "")
+                    if pt == "thread_settings_applied":
+                        ts_obj = pl.get("thread_settings")
+                        if isinstance(ts_obj, dict) and ts_obj.get("model"):
+                            self.runtime_model = str(ts_obj["model"])
+                    elif pt == "configuration_update":
+                        if pl.get("model"):
+                            self.runtime_model = str(pl["model"])
+                        if pl.get("effort"):
+                            self.runtime_effort = str(pl["effort"])
+                    elif pt == "token_count":
+                        info = pl.get("info")
+                        if isinstance(info, dict):
+                            cw = info.get("model_context_window")
+                            if isinstance(cw, (int, float)) and cw > 0:
+                                self.ctx_window_tokens = int(cw)
+                            lu = info.get("last_token_usage") or info.get("total_token_usage")
+                            if isinstance(lu, dict):
+                                tot = lu.get("total_tokens")
+                                if isinstance(tot, (int, float)) and tot > 0:
+                                    self.ctx_used_tokens = int(tot)
+                        rl = pl.get("rate_limits")
+                        if isinstance(rl, dict):
+                            self._apply_codex_rate_limits(rl)
+        except OSError:
+            pass
 
     def _connect(self, readonly: bool = False) -> sqlite3.Connection:
         if readonly:
@@ -1040,18 +1127,7 @@ class TranscriptIndex:
                             self.ctx_used_tokens = int(tot)
                 rl = pl.get("rate_limits")
                 if isinstance(rl, dict):
-                    ext_upd: dict[str, Any] = {}
-                    for src_k, dst_k in (("primary", "five_hour"), ("secondary", "seven_day")):
-                        w = rl.get(src_k)
-                        if isinstance(w, dict) and isinstance(w.get("used_percent"), (int, float)):
-                            up = round(float(w["used_percent"]), 1)
-                            ext_upd[dst_k] = {
-                                "used_pct": up,
-                                "remaining_pct": round(max(0.0, 100.0 - up), 1),
-                                "resets_at": w.get("resets_at") or "",
-                            }
-                    if ext_upd:
-                        self._external_status.update(ext_upd)
+                    self._apply_codex_rate_limits(rl)
                 return 0
             return 0
 
@@ -1074,6 +1150,13 @@ class TranscriptIndex:
                 )
             )
             return 1
+
+        if t == "turn_context":
+            if pl.get("model"):
+                self.runtime_model = str(pl["model"])
+            if pl.get("effort"):
+                self.runtime_effort = str(pl["effort"]).lower()
+            return 0
 
         if t != "response_item":
             return 0
@@ -1825,9 +1908,9 @@ class TranscriptIndex:
 
         if self.provider == "codex":
             ext = dict(self._external_status)
-            raw_model = self.runtime_model or ext.get("model_id") or ""
+            raw_model = ext.get("model_id") or self.runtime_model or ""
             model_disp = ext.get("model_display") or raw_model or "Codex"
-            effort = self.runtime_effort or ext.get("effort") or ""
+            effort = ext.get("effort") or self.runtime_effort or ""
             ctx_window = int(self.ctx_window_tokens or 258_400)
             ctx_used = int(self.ctx_used_tokens or 0)
             ctx_pct = round(100.0 * ctx_used / ctx_window, 1) if ctx_window > 0 else 0.0
@@ -3342,19 +3425,14 @@ class TmuxStatusCache:
                 "composer": new_st,
             }
 
-    ALLOWED_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+    ALLOWED_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
     def set_effort(
         self,
         level: str,
         actor: str = "",
     ) -> tuple[int, dict[str, Any]]:
-        """Switch thinking effort via native `/effort <level>` slash command when idle."""
-        if self.provider == "codex":
-            return HTTPStatus.BAD_REQUEST, {
-                "ok": False,
-                "error": "Codex 会话暂不支持通过网页热切换思考强度",
-            }
+        """Switch thinking effort via native `/effort <level>` (or Codex `/model --reasoning=<level>`) when idle."""
         lv = (level or "").strip().lower()
         if lv not in self.ALLOWED_EFFORTS:
             return HTTPStatus.BAD_REQUEST, {
@@ -3387,8 +3465,9 @@ class TmuxStatusCache:
                     "error": "tmux 输入框有未发送草稿，请先清空或发送草稿再切换强度",
                     "composer": st,
                 }
+            slash_cmd = f"/model --reasoning={lv}" if self.provider == "codex" else f"/effort {lv}"
             try:
-                self._paste_and_submit(f"/effort {lv}")
+                self._paste_and_submit(slash_cmd)
             except Exception as exc:
                 new_st = self.inspect(force=True)
                 return HTTPStatus.INTERNAL_SERVER_ERROR, {
@@ -3397,11 +3476,20 @@ class TmuxStatusCache:
                     "composer": new_st,
                 }
             print(
-                f"[agentdeck] set_effort level={lv} target={self.target} actor={actor or 'local'}",
+                f"[agentdeck] set_effort provider={self.provider} level={lv} target={self.target} actor={actor or 'local'}",
                 flush=True,
             )
-            time.sleep(0.55)
-            new_st = self.inspect(force=True)
+            new_st = {}
+            for _ in range(5):
+                time.sleep(0.24)
+                new_st = self.inspect(force=True)
+                si_chk = new_st.get("status_info")
+                if isinstance(si_chk, dict) and si_chk.get("effort") == lv:
+                    break
+            if self.provider == "codex":
+                si = new_st.setdefault("status_info", {})
+                if isinstance(si, dict) and not new_st.get("draft"):
+                    si["effort"] = lv
             return HTTPStatus.OK, {
                 "ok": True,
                 "level": lv,
@@ -3414,19 +3502,18 @@ class TmuxStatusCache:
         self,
         model_id: str,
         actor: str = "",
+        effort: str = "",
     ) -> tuple[int, dict[str, Any]]:
         """Switch active model via native `/model <model_id>` slash command when idle."""
-        if self.provider == "codex":
-            return HTTPStatus.BAD_REQUEST, {
-                "ok": False,
-                "error": "Codex 会话暂不支持通过网页热切换模型",
-            }
         mid = (model_id or "").strip()
         if not mid or not self.SAFE_MODEL_RE.fullmatch(mid):
             return HTTPStatus.BAD_REQUEST, {
                 "ok": False,
                 "error": f"无效的模型标识：{model_id}",
             }
+        eff = (effort or "").strip().lower()
+        if eff and eff not in self.ALLOWED_EFFORTS:
+            eff = ""
         with self._send_lock:
             st = self.inspect(force=True)
             if not self._is_expected_cmd(st.get("pane_cmd", "")) or not st.get("ready"):
@@ -3453,8 +3540,12 @@ class TmuxStatusCache:
                     "error": "tmux 输入框有未发送草稿，请先清空或发送草稿再切换模型",
                     "composer": st,
                 }
+            if self.provider == "codex" and eff:
+                slash_cmd = f"/model {mid} --reasoning={eff}"
+            else:
+                slash_cmd = f"/model {mid}"
             try:
-                self._paste_and_submit(f"/model {mid}")
+                self._paste_and_submit(slash_cmd)
             except Exception as exc:
                 new_st = self.inspect(force=True)
                 return HTTPStatus.INTERNAL_SERVER_ERROR, {
@@ -3463,11 +3554,23 @@ class TmuxStatusCache:
                     "composer": new_st,
                 }
             print(
-                f"[agentdeck] set_model model={mid} target={self.target} actor={actor or 'local'}",
+                f"[agentdeck] set_model provider={self.provider} model={mid} effort={eff} target={self.target} actor={actor or 'local'}",
                 flush=True,
             )
-            time.sleep(0.7)
-            new_st = self.inspect(force=True)
+            new_st = {}
+            want_mid = mid.lower()
+            for _ in range(5):
+                time.sleep(0.26)
+                new_st = self.inspect(force=True)
+                si_chk = new_st.get("status_info")
+                if isinstance(si_chk, dict) and si_chk.get("model_id") == want_mid and (not eff or si_chk.get("effort") == eff):
+                    break
+            if self.provider == "codex":
+                si = new_st.setdefault("status_info", {})
+                if isinstance(si, dict) and not new_st.get("draft"):
+                    si["model_id"] = want_mid
+                    if eff:
+                        si["effort"] = eff
             return HTTPStatus.OK, {
                 "ok": True,
                 "model": mid,
@@ -5134,6 +5237,271 @@ class UpdateManager:
             self._apply_lock.release()
 
 
+# ---------------------- Local File Safe Preview & Stream ---------------------
+
+MAX_INLINE_IMAGE_BYTES = 15 * 1024 * 1024  # 15 MB auto-inline image cap
+MAX_TEXT_PREVIEW_BYTES = 256 * 1024       # 256 KB drawer text/markdown preview cap
+LOCAL_STREAM_CHUNK = 65536                # 64 KB constant-memory stream buffer
+PDF_RENDER_SEM = threading.BoundedSemaphore(2)
+
+LOCAL_FILE_DENY_NAMES: set[str] = {
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".kube",
+    ".docker",
+    "passcode",
+    "tunnel.env",
+    ".credentials.json",
+    "auth.json",
+    ".claude.json",
+    ".netrc",
+    "cookies.sqlite",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+}
+
+LOCAL_IMAGE_EXTS: set[str] = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"}
+LOCAL_MARKDOWN_EXTS: set[str] = {".md", ".markdown", ".mdx"}
+LOCAL_CODE_LANG_MAP: dict[str, str] = {
+    ".tex": "latex",
+    ".bib": "bibtex",
+    ".sty": "latex",
+    ".cls": "latex",
+    ".py": "python",
+    ".sh": "bash",
+    ".bash": "bash",
+    ".zsh": "bash",
+    ".js": "javascript",
+    ".mjs": "javascript",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".jsx": "javascript",
+    ".json": "json",
+    ".jsonl": "json",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".toml": "ini",
+    ".ini": "ini",
+    ".cfg": "ini",
+    ".conf": "ini",
+    ".html": "xml",
+    ".xml": "xml",
+    ".css": "css",
+    ".sql": "sql",
+    ".c": "c",
+    ".h": "c",
+    ".cpp": "cpp",
+    ".hpp": "cpp",
+    ".cc": "cpp",
+    ".cu": "cpp",
+    ".cuh": "cpp",
+    ".rs": "rust",
+    ".go": "go",
+    ".java": "java",
+    ".rb": "ruby",
+    ".r": "r",
+    ".csv": "plaintext",
+    ".tsv": "plaintext",
+    ".txt": "plaintext",
+    ".log": "plaintext",
+    ".diff": "diff",
+    ".patch": "diff",
+}
+
+LOCAL_MIME_OVERRIDES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".bmp": "image/bmp",
+    ".pdf": "application/pdf",
+    ".md": "text/markdown; charset=utf-8",
+    ".tex": "text/plain; charset=utf-8",
+    ".py": "text/plain; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".log": "text/plain; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".zip": "application/zip",
+}
+
+
+def _normalize_raw_local_path(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if s.startswith("file://"):
+        parsed = urllib.parse.urlsplit(s)
+        s = urllib.parse.unquote(parsed.path or "")
+    else:
+        # Strip #L10-L20 fragment or query if present
+        s = s.split("#", 1)[0].split("?", 1)[0]
+        s = urllib.parse.unquote(s)
+    if s.startswith("~"):
+        s = str(Path(s).expanduser())
+    return s.strip()
+
+
+def _get_allowed_local_roots(manager: SessionManager) -> list[Path]:
+    roots: list[Path] = []
+
+    def _add(p: Path) -> None:
+        try:
+            rp = p.expanduser().resolve()
+            if rp not in roots:
+                roots.append(rp)
+        except Exception:
+            pass
+
+    home = Path.home()
+    _add(home)
+    _add(Path("/tmp"))
+    uname = home.name
+    if uname:
+        for cand in (Path(f"/mnt/nvme0/{uname}"), Path(f"/mnt/{uname}"), Path(f"/data/{uname}")):
+            if cand.exists():
+                _add(cand)
+    for pd in get_preset_dirs():
+        p_val = pd.get("path") if isinstance(pd, dict) else pd
+        if p_val:
+            _add(Path(str(p_val)))
+    extra_env = os.environ.get("AGENTDECK_LOCAL_FILE_ROOTS", "").strip()
+    if extra_env:
+        for item in extra_env.split(":"):
+            if item.strip():
+                _add(Path(item.strip()))
+    try:
+        for s in (manager.list_sessions(force=False).get("sessions") or []):
+            cwd = str(s.get("cwd") or "").strip()
+            if cwd:
+                _add(Path(cwd))
+    except Exception:
+        pass
+    return roots
+
+
+def resolve_safe_local_file(raw_path: str, manager: SessionManager) -> tuple[Path | None, str]:
+    norm = _normalize_raw_local_path(raw_path)
+    if not norm or not norm.startswith("/"):
+        return None, "仅支持服务器本机绝对路径"
+    try:
+        real = Path(norm).resolve(strict=True)
+    except FileNotFoundError:
+        return None, "文件不存在或已被清理"
+    except Exception:
+        return None, "路径无法访问"
+
+    if not real.is_file():
+        return None, "目标不是普通文件"
+
+    roots = _get_allowed_local_roots(manager)
+    if not any(real.is_relative_to(r) for r in roots):
+        return None, "路径不在允许的工作区白名单内"
+
+    for part in real.parts:
+        low = part.lower()
+        if low in LOCAL_FILE_DENY_NAMES:
+            return None, "已拦截敏感凭证或配置路径"
+    fname_low = real.name.lower()
+    if (
+        fname_low == ".env"
+        or fname_low.startswith(".env.")
+        or fname_low.endswith((".pem", ".key", ".p12", ".pfx"))
+    ):
+        return None, "已拦截敏感密钥文件"
+
+    return real, ""
+
+
+def _guess_local_mime(fpath: Path) -> str:
+    ext = fpath.suffix.lower()
+    if ext in LOCAL_MIME_OVERRIDES:
+        return LOCAL_MIME_OVERRIDES[ext]
+    guessed, _ = mimetypes.guess_type(fpath.name)
+    return guessed or "application/octet-stream"
+
+
+def _has_pdf_rasterizer() -> bool:
+    return bool(shutil.which("mutool") or shutil.which("pdftoppm"))
+
+
+def _get_pdf_page_count(pdf_path: Path) -> int:
+    mutool = shutil.which("mutool")
+    if mutool:
+        try:
+            proc = subprocess.run(
+                [mutool, "show", str(pdf_path), "trailer/Root/Pages/Count"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+            )
+            val = (proc.stdout or "").strip()
+            if proc.returncode == 0 and val.isdigit() and int(val) > 0:
+                return int(val)
+        except Exception:
+            pass
+        try:
+            proc2 = subprocess.run(
+                [mutool, "info", "-M", str(pdf_path)],
+                capture_output=True,
+                text=True,
+                timeout=2.5,
+            )
+            m = re.search(r"^Pages:\s*(\d+)", proc2.stdout or "", re.MULTILINE)
+            if m:
+                return max(1, int(m.group(1)))
+        except Exception:
+            pass
+    # Lightweight header/body scan fallback (bounded to first 4 MB)
+    try:
+        with pdf_path.open("rb") as f:
+            sample = f.read(4 * 1024 * 1024)
+        counts = [int(x) for x in re.findall(rb"/Count\s+(\d+)", sample) if x.isdigit()]
+        if counts:
+            return max(1, max(counts))
+    except Exception:
+        pass
+    return 1
+
+
+def _render_pdf_page_png(pdf_path: Path, page: int, dpi: int = 180) -> bytes | None:
+    page = max(1, min(page, 2000))
+    dpi = max(72, min(dpi, 240))
+    if not PDF_RENDER_SEM.acquire(timeout=6.0):
+        return None
+    try:
+        mutool = shutil.which("mutool")
+        if mutool:
+            proc = subprocess.run(
+                [mutool, "draw", "-q", "-F", "png", "-r", str(dpi), "-o", "-", str(pdf_path), str(page)],
+                capture_output=True,
+                timeout=8.0,
+            )
+            if proc.returncode == 0 and proc.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
+                return proc.stdout
+        pdftoppm = shutil.which("pdftoppm")
+        if pdftoppm:
+            proc = subprocess.run(
+                [pdftoppm, "-png", "-r", str(dpi), "-f", str(page), "-l", str(page), "-singlefile", str(pdf_path)],
+                capture_output=True,
+                timeout=8.0,
+            )
+            if proc.returncode == 0 and proc.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
+                return proc.stdout
+        return None
+    except Exception:
+        return None
+    finally:
+        PDF_RENDER_SEM.release()
+
+
 # ----------------------------- HTTP Server -------------------------------
 
 
@@ -5187,6 +5555,96 @@ def make_handler(
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(data)
+
+        def _stream_local_file(
+            self,
+            fpath: Path,
+            download: bool = False,
+            inline_img: bool = False,
+        ) -> None:
+            try:
+                st = fpath.stat()
+            except OSError:
+                self._send_json({"ok": False, "error": "not_found"}, HTTPStatus.NOT_FOUND)
+                return
+
+            fsize = st.st_size
+            if inline_img and fsize > MAX_INLINE_IMAGE_BYTES:
+                self._send_json(
+                    {"ok": False, "error": "image_too_large", "size": fsize},
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                )
+                return
+
+            etag = f'"{st.st_mtime_ns:x}-{fsize:x}"'
+            inm = (self.headers.get("If-None-Match") or "").strip()
+            if inm and inm == etag and not self.headers.get("Range"):
+                self.send_response(HTTPStatus.NOT_MODIFIED)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "private, no-cache")
+                self.end_headers()
+                return
+
+            ctype = _guess_local_mime(fpath)
+            disp_type = "attachment" if download else "inline"
+            fname = fpath.name
+            quoted = urllib.parse.quote(fname)
+            ascii_fb = re.sub(r"[^A-Za-z0-9._-]", "_", fname) or "file"
+            cd_val = f'{disp_type}; filename="{ascii_fb}"; filename*=UTF-8\'\'{quoted}'
+
+            start = 0
+            end = max(0, fsize - 1)
+            status = HTTPStatus.OK
+            rng = (self.headers.get("Range") or "").strip()
+            if rng.startswith("bytes=") and fsize > 0:
+                m = re.match(r"^bytes=(\d*)-(\d*)$", rng)
+                if m:
+                    s_str, e_str = m.group(1), m.group(2)
+                    if s_str and e_str:
+                        start, end = int(s_str), min(int(e_str), fsize - 1)
+                    elif s_str:
+                        start = int(s_str)
+                    elif e_str:
+                        start = max(0, fsize - int(e_str))
+                    if 0 <= start <= end < fsize:
+                        status = HTTPStatus.PARTIAL_CONTENT
+                    else:
+                        self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        self.send_header("Content-Range", f"bytes */{fsize}")
+                        self.end_headers()
+                        return
+
+            length = (end - start + 1) if fsize > 0 else 0
+            try:
+                with fpath.open("rb") as f:
+                    if start > 0:
+                        f.seek(start)
+                    self.send_response(status)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(length))
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "private, no-cache")
+                    self.send_header("Content-Disposition", cd_val)
+                    if status == HTTPStatus.PARTIAL_CONTENT:
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{fsize}")
+                    if fpath.suffix.lower() == ".svg":
+                        self.send_header(
+                            "Content-Security-Policy",
+                            "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+                        )
+                    self.end_headers()
+                    remaining = length
+                    while remaining > 0:
+                        chunk = f.read(min(LOCAL_STREAM_CHUNK, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except OSError:
+                pass
 
         def _require_auth(self) -> bool:
             ok_email, _cf_email, email_err = check_cf_email_policy(self.headers)
@@ -5463,7 +5921,8 @@ def make_handler(
                     return
                 idx = rt.ensure_index()
                 model_id = str(body.get("model") or "").strip()
-                code, res = rt.tmux_cache.set_model(model_id=model_id, actor=actor)
+                effort_lv = str(body.get("effort") or "").strip().lower()
+                code, res = rt.tmux_cache.set_model(model_id=model_id, actor=actor, effort=effort_lv)
                 if code == HTTPStatus.OK:
                     idx.sync_once(broadcast=False)
                 if isinstance(res, dict):
@@ -5610,6 +6069,116 @@ def make_handler(
             if not self._require_auth():
                 return
 
+            if path == "/api/local-file":
+                raw_p = (qs.get("path", [""])[0] or "").strip()
+                dl = (qs.get("download", ["0"])[0] == "1")
+                inline_img = (qs.get("inline_img", ["0"])[0] == "1")
+                fpath, err = resolve_safe_local_file(raw_p, manager)
+                if fpath is None:
+                    self._send_json({"ok": False, "error": err}, HTTPStatus.NOT_FOUND)
+                    return
+                self._stream_local_file(fpath, download=dl, inline_img=inline_img)
+                return
+
+            if path == "/api/local-preview-meta":
+                raw_p = (qs.get("path", [""])[0] or "").strip()
+                fpath, err = resolve_safe_local_file(raw_p, manager)
+                if fpath is None:
+                    self._send_json({"ok": False, "error": err}, HTTPStatus.NOT_FOUND)
+                    return
+                try:
+                    st = fpath.stat()
+                except OSError:
+                    self._send_json({"ok": False, "error": "文件无法读取"}, HTTPStatus.NOT_FOUND)
+                    return
+                ext = fpath.suffix.lower()
+                fsize = st.st_size
+                base_info: dict[str, Any] = {
+                    "ok": True,
+                    "name": fpath.name,
+                    "path": str(fpath),
+                    "ext": ext,
+                    "size": fsize,
+                    "mtime": int(st.st_mtime),
+                }
+                if ext in LOCAL_IMAGE_EXTS:
+                    base_info["kind"] = "image"
+                    self._send_json(base_info)
+                    return
+                if ext == ".pdf":
+                    base_info["kind"] = "pdf"
+                    base_info["page_count"] = _get_pdf_page_count(fpath)
+                    base_info["can_rasterize"] = _has_pdf_rasterizer()
+                    self._send_json(base_info)
+                    return
+                is_md = ext in LOCAL_MARKDOWN_EXTS
+                is_code = ext in LOCAL_CODE_LANG_MAP or fpath.name in ("Makefile", "Dockerfile", "README", "LICENSE")
+                if is_md or is_code:
+                    try:
+                        with fpath.open("rb") as f:
+                            sample = f.read(MAX_TEXT_PREVIEW_BYTES + 1)
+                    except OSError:
+                        self._send_json({"ok": False, "error": "读取失败"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                        return
+                    truncated = len(sample) > MAX_TEXT_PREVIEW_BYTES
+                    if truncated:
+                        sample = sample[:MAX_TEXT_PREVIEW_BYTES]
+                    # Reject accidental binary disguised with text extension
+                    if b"\x00" in sample[:4096]:
+                        base_info["kind"] = "binary"
+                        self._send_json(base_info)
+                        return
+                    text = sample.decode("utf-8", errors="replace")
+                    base_info["kind"] = "markdown" if is_md else "code"
+                    base_info["lang"] = "markdown" if is_md else LOCAL_CODE_LANG_MAP.get(ext, "plaintext")
+                    base_info["content"] = text
+                    base_info["truncated"] = truncated
+                    base_info["preview_limit_kb"] = MAX_TEXT_PREVIEW_BYTES // 1024
+                    self._send_json(base_info)
+                    return
+
+                base_info["kind"] = "binary"
+                self._send_json(base_info)
+                return
+
+            if path == "/api/local-pdf-page":
+                raw_p = (qs.get("path", [""])[0] or "").strip()
+                try:
+                    page = int(qs.get("page", ["1"])[0] or 1)
+                except ValueError:
+                    page = 1
+                try:
+                    dpi = int(qs.get("dpi", ["180"])[0] or 180)
+                except ValueError:
+                    dpi = 180
+                fpath, err = resolve_safe_local_file(raw_p, manager)
+                if fpath is None or fpath.suffix.lower() != ".pdf":
+                    self._send_json({"ok": False, "error": err or "不是 PDF 文件"}, HTTPStatus.NOT_FOUND)
+                    return
+                try:
+                    st = fpath.stat()
+                except OSError:
+                    self._send_json({"ok": False, "error": "文件不存在"}, HTTPStatus.NOT_FOUND)
+                    return
+                etag = f'"pdfp-{st.st_mtime_ns:x}-{st.st_size:x}-{page}-{dpi}"'
+                if (self.headers.get("If-None-Match") or "").strip() == etag:
+                    self.send_response(HTTPStatus.NOT_MODIFIED)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "private, no-cache")
+                    self.end_headers()
+                    return
+                png_bytes = _render_pdf_page_png(fpath, page=page, dpi=dpi)
+                if png_bytes is None:
+                    self._send_json({"ok": False, "error": "PDF 单页渲染失败"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                    return
+                self._send_bytes(
+                    png_bytes,
+                    "image/png",
+                    cache_control="private, no-cache",
+                    extra_headers=[("ETag", etag)],
+                )
+                return
+
             if path == "/api/sessions":
                 force = (qs.get("force", ["0"])[0] == "1")
                 self._send_json(manager.list_sessions(force=force))
@@ -5636,7 +6205,7 @@ def make_handler(
 
             if path == "/api/meta":
                 idx = rt.ensure_index()
-                if rt.provider == "agy" and rt.alive and not rt._latest_status_info:
+                if rt.provider in ("agy", "codex") and rt.alive and not rt._latest_status_info:
                     try:
                         rt.update_state_from_inspect(rt.tmux_cache.inspect(force=False))
                     except Exception:

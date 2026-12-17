@@ -1780,6 +1780,226 @@
     .util-actions .icon-btn { padding: 0 7px; font-size: 11.5px; }
     .util-actions .icon-btn.square { width: 30px; padding: 0; }
   }
+
+  /* Inline Local Markdown Images & File Preview Drawer */
+  .md-local-img {
+    display: block;
+    max-width: 100%;
+    max-height: 460px;
+    width: auto;
+    height: auto;
+    margin: 10px 0;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-card);
+    cursor: zoom-in;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+    object-fit: contain;
+  }
+  .md-img-fallback {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 6px 0;
+    padding: 6px 11px;
+    border-radius: 9px;
+    border: 1px dashed var(--border);
+    background: var(--bg-card);
+    color: var(--text-muted);
+    font-size: 12.5px;
+    text-decoration: none;
+  }
+  .md-local-link {
+    text-underline-offset: 3px;
+    cursor: pointer;
+  }
+  .fp-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 135;
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 14px;
+  }
+  .fp-overlay.show { display: flex; }
+  .fp-card {
+    width: min(900px, 100%);
+    max-height: 88vh;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .fp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-card);
+    flex-shrink: 0;
+  }
+  .fp-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+  }
+  .fp-title {
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .fp-meta-pill {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .fp-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .fp-btn {
+    height: 27px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--bg-elev);
+    color: var(--text);
+    font-size: 12px;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .fp-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .fp-btn.active {
+    background: color-mix(in srgb, var(--accent) 16%, var(--bg-elev));
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .fp-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+  .fp-toolbar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 14px;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--bg-card) 65%, var(--bg-elev));
+    font-size: 12px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+  .fp-toolbar.show { display: flex; }
+  .fp-nav-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .fp-page-input {
+    width: 46px;
+    height: 25px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-elev);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 12px;
+    text-align: center;
+    outline: none;
+  }
+  .fp-body {
+    flex: 1;
+    overflow: auto;
+    padding: 14px 16px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .fp-body.pdf-mode {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    background: color-mix(in srgb, var(--bg-card) 80%, #000 6%);
+    padding: 12px;
+  }
+  .fp-pdf-img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 6px;
+    background: #fff;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+    cursor: zoom-in;
+  }
+  .fp-notice {
+    font-size: 12px;
+    color: var(--text-muted);
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 11px;
+    margin-bottom: 10px;
+  }
+  .fp-code-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--mono);
+    font-size: 12.2px;
+    line-height: 1.55;
+  }
+  .fp-code-table td { padding: 0 8px; vertical-align: top; }
+  .fp-ln {
+    width: 1%;
+    user-select: none;
+    -webkit-user-select: none;
+    text-align: right;
+    color: var(--text-muted);
+    opacity: 0.6;
+    border-right: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .fp-lc {
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .fp-line-hl {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  .fp-line-hl .fp-ln {
+    color: var(--accent);
+    opacity: 1;
+    font-weight: 700;
+  }
+  @media (max-width: 640px) {
+    .fp-overlay { padding: 0; align-items: flex-end; }
+    .fp-card {
+      width: 100%;
+      max-height: 91vh;
+      border-radius: 16px 16px 0 0;
+      border-bottom: none;
+    }
+    .fp-body { padding: 12px; }
+  }
 </style>
 </head>
 <body>
@@ -1798,6 +2018,25 @@
 
 <div id="lightbox" class="lightbox" onclick="this.classList.remove('show')">
   <img id="lightboxImg" src="" alt="" />
+</div>
+
+<div id="filePreviewOverlay" class="fp-overlay" role="dialog" aria-modal="true" aria-label="本地文件预览">
+  <div class="fp-card">
+    <div class="fp-head">
+      <div class="fp-title-wrap">
+        <span id="fpIcon">📄</span>
+        <span id="fpTitle" class="fp-title">preview</span>
+        <span id="fpMeta" class="fp-meta-pill"></span>
+      </div>
+      <div class="fp-actions">
+        <a id="fpRawLink" class="fp-btn" href="#" target="_blank" rel="noopener" title="在新标签页打开原文件">打开 ↗</a>
+        <a id="fpDlLink" class="fp-btn" href="#" download title="下载文件到本地">下载</a>
+        <button type="button" id="fpCloseBtn" class="modal-x" aria-label="关闭">×</button>
+      </div>
+    </div>
+    <div id="fpToolbar" class="fp-toolbar"></div>
+    <div id="fpBody" class="fp-body"></div>
+  </div>
 </div>
 
 <div id="newSessionModal" class="modal-overlay" role="dialog" aria-modal="true" aria-label="新建 tmux 会话">
@@ -2414,6 +2653,129 @@
     });
   }
 
+  const LOCAL_IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico']);
+  const LOCAL_PREVIEW_EXTS = new Set([
+    '.pdf', '.md', '.markdown', '.mdx',
+    '.tex', '.bib', '.sty', '.cls', '.py', '.sh', '.bash', '.zsh',
+    '.js', '.mjs', '.ts', '.tsx', '.jsx', '.json', '.jsonl',
+    '.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf',
+    '.html', '.xml', '.css', '.sql', '.c', '.h', '.cpp', '.hpp', '.cc', '.cu', '.cuh',
+    '.rs', '.go', '.java', '.rb', '.r', '.csv', '.tsv', '.txt', '.log', '.diff', '.patch',
+  ]);
+  const LOCAL_PREVIEW_NAMES = new Set(['Makefile', 'Dockerfile', 'README', 'LICENSE']);
+
+  function parseLocalTarget(rawUrl) {
+    const s = String(rawUrl || '').trim();
+    if (!s || s.startsWith('#') || s.startsWith('/api/') || s.startsWith('/vendor/')) return null;
+    if (/^(https?:|mailto:|tel:|javascript:|data:|blob:|conversation:)/i.test(s)) return null;
+
+    let pathPart = s;
+    let hashPart = '';
+    if (s.startsWith('file://')) {
+      const hIdx = s.indexOf('#');
+      const noHash = hIdx >= 0 ? s.slice(0, hIdx) : s;
+      hashPart = hIdx >= 0 ? s.slice(hIdx + 1) : '';
+      pathPart = noHash.replace(/^file:\/\/(localhost)?/i, '');
+    } else {
+      const hIdx = s.indexOf('#');
+      if (hIdx >= 0) {
+        pathPart = s.slice(0, hIdx);
+        hashPart = s.slice(hIdx + 1);
+      }
+      const qIdx = pathPart.indexOf('?');
+      if (qIdx >= 0) pathPart = pathPart.slice(0, qIdx);
+    }
+
+    try { pathPart = decodeURIComponent(pathPart); } catch {}
+    const homePrefix = state.homeDir || '/home/';
+    const isLocalPath = (
+      pathPart.startsWith('/home/')
+      || pathPart.startsWith('/mnt/')
+      || pathPart.startsWith('/tmp/')
+      || pathPart.startsWith('/data/')
+      || pathPart.startsWith('/var/tmp/')
+      || pathPart.startsWith('~/')
+      || (homePrefix && pathPart.startsWith(homePrefix))
+    );
+    if (!isLocalPath) return null;
+
+    let startLine = 0;
+    let endLine = 0;
+    if (hashPart) {
+      const lm = hashPart.match(/^L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i);
+      if (lm) {
+        startLine = parseInt(lm[1], 10) || 0;
+        endLine = parseInt(lm[2] || lm[1], 10) || startLine;
+      }
+    } else {
+      // Support trailing /path/to/file.py:42 or :42-50 syntax
+      const cm = pathPart.match(/^(\/.+\.[A-Za-z0-9_+-]+):(\d+)(?:-(\d+))?(?::\d+)?$/);
+      if (cm) {
+        pathPart = cm[1];
+        startLine = parseInt(cm[2], 10) || 0;
+        endLine = parseInt(cm[3] || cm[2], 10) || startLine;
+      }
+    }
+
+    const baseName = pathPart.split('/').filter(Boolean).pop() || 'file';
+    const dotIdx = baseName.lastIndexOf('.');
+    const ext = dotIdx > 0 ? baseName.slice(dotIdx).toLowerCase() : '';
+    return { path: pathPart, name: baseName, ext, startLine, endLine };
+  }
+
+  window.__onLocalImgErr = (imgEl) => {
+    if (!imgEl || imgEl.dataset.fallbackDone) return;
+    imgEl.dataset.fallbackDone = '1';
+    const fullSrc = imgEl.dataset.fullSrc || '';
+    const fname = imgEl.dataset.localName || imgEl.alt || 'image';
+    const a = document.createElement('a');
+    a.className = 'md-img-fallback';
+    a.href = fullSrc || '#';
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.textContent = `🖼 点击打开图片 (${fname})`;
+    imgEl.replaceWith(a);
+  };
+
+  function rewriteLocalMediaAndLinks(rootEl) {
+    rootEl.querySelectorAll('img').forEach((img) => {
+      const rawSrc = img.getAttribute('src') || '';
+      const t = parseLocalTarget(rawSrc);
+      if (!t) return;
+      const enc = encodeURIComponent(t.path);
+      const inlineUrl = `/api/local-file?path=${enc}&inline_img=1`;
+      const fullUrl = `/api/local-file?path=${enc}`;
+      img.setAttribute('loading', 'lazy');
+      img.setAttribute('decoding', 'async');
+      img.classList.add('md-local-img');
+      img.dataset.fullSrc = fullUrl;
+      img.dataset.localName = t.name;
+      img.setAttribute('src', inlineUrl);
+      img.setAttribute('onclick', 'window.__openImg(this.dataset.fullSrc || this.src)');
+      img.setAttribute('onerror', 'window.__onLocalImgErr(this)');
+    });
+
+    rootEl.querySelectorAll('a').forEach((a) => {
+      const rawHref = a.getAttribute('href') || '';
+      const t = parseLocalTarget(rawHref);
+      if (!t) return;
+      const enc = encodeURIComponent(t.path);
+      const isImg = LOCAL_IMG_EXTS.has(t.ext);
+      const isPreview = isImg || LOCAL_PREVIEW_EXTS.has(t.ext) || LOCAL_PREVIEW_NAMES.has(t.name);
+      if (isPreview) {
+        a.setAttribute('href', `/api/local-file?path=${enc}`);
+        a.classList.add('md-local-link', 'md-local-preview');
+        a.dataset.localPath = t.path;
+        if (t.startLine > 0) a.dataset.localStart = String(t.startLine);
+        if (t.endLine > 0) a.dataset.localEnd = String(t.endLine);
+      } else {
+        a.setAttribute('href', `/api/local-file?path=${enc}&download=1`);
+        a.setAttribute('download', t.name);
+        a.classList.add('md-local-link', 'md-local-dl');
+      }
+    });
+  }
+
   function renderMarkdown(md) {
     if (!window.marked) return `<pre>${escHtml(md)}</pre>`;
     const { text: prepared, mathTokens } = window.katex
@@ -2426,8 +2788,10 @@
         return tok ? renderLatexExpr(tok.expr, tok.displayMode) : '';
       });
     }
-    const wrap = document.createElement('div');
-    wrap.innerHTML = html;
+    // Use DOMParser so detached <img> tags do NOT fire 404 requests before local-path rewrite
+    const parsedDoc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
+    const wrap = parsedDoc.body.firstElementChild || document.createElement('div');
+    rewriteLocalMediaAndLinks(wrap);
     // Wrap tables for horizontal mobile scroll
     wrap.querySelectorAll('table').forEach((tbl) => {
       const div = document.createElement('div');
@@ -2937,7 +3301,11 @@
       ? 'Antigravity'
       : (caps.provider === 'codex' ? 'OpenAI Codex' : (caps.brand_name || 'Claude'));
     const srcBadge = cl.statusline_active
-      ? (caps.provider === 'agy' ? 'tmux 状态栏' : ('statusLine ' + escHtml(cl.statusline_updated || '')).trim())
+      ? (caps.provider === 'agy'
+          ? 'tmux 状态栏'
+          : (caps.provider === 'codex'
+              ? 'Codex JSONL'
+              : ('statusLine ' + escHtml(cl.statusline_updated || '')).trim()))
       : 'JSONL 实时';
 
     $('resGrid').innerHTML = `
@@ -3412,14 +3780,16 @@
   }
 
   function resolveModelMatch(cl, modelOpts) {
-    const rawId = String((cl && cl.model_id) || '').trim().toLowerCase();
+    const rawId = String((cl && cl.model_id) || '').trim().toLowerCase().replace(/\s+/g, '-');
     const rawDisp = String((cl && cl.model_display) || '').trim().toLowerCase();
-    const baseFromId = rawId.replace(/-(low|medium|high|xhigh|max)$/i, '');
+    const normDisp = rawDisp.replace(/\s+/g, '-');
+    const baseFromId = rawId.replace(/-(minimal|low|medium|high|xhigh|max|ultra)$/i, '');
     for (const opt of modelOpts) {
       const oid = String(opt.id || '').toLowerCase();
       const olbl = String(opt.label || '').toLowerCase();
-      if (oid && (baseFromId === oid || rawId === oid || rawId.startsWith(oid + '-'))) return opt;
-      if (olbl && rawDisp && (rawDisp === olbl || rawDisp.includes(olbl))) return opt;
+      const normLbl = olbl.replace(/\s+/g, '-');
+      if (oid && (baseFromId === oid || rawId === oid || normDisp === oid || rawId.startsWith(oid + '-'))) return opt;
+      if (olbl && rawDisp && (rawDisp === olbl || normDisp === normLbl || rawDisp.includes(olbl))) return opt;
       if (oid === 'opus' && (rawId.includes('opus') || rawDisp.includes('opus'))) return opt;
       if (oid === 'sonnet' && (rawId.includes('sonnet') || rawDisp.includes('sonnet'))) return opt;
       if (oid === 'haiku' && (rawId.includes('haiku') || rawDisp.includes('haiku'))) return opt;
@@ -3556,16 +3926,21 @@
       const curEff = String(state.currentEffort || '').toLowerCase();
       targetEff = opt.efforts.includes(curEff) ? curEff : (opt.default_effort || opt.efforts[0]);
       targetModelId = `${newBaseId}-${targetEff}`;
+    } else if (caps.provider === 'codex' && opt && Array.isArray(opt.efforts) && opt.efforts.length) {
+      const curEff = String(state.currentEffort || '').toLowerCase();
+      targetEff = opt.efforts.includes(curEff) ? curEff : (opt.default_effort || opt.efforts[0]);
     }
 
     state.sending = true;
     renderComposer();
     try {
+      const payload = { model: targetModelId };
+      if (caps.provider === 'codex' && targetEff) payload.effort = targetEff;
       const resp = await fetch(sessionUrl('/api/model'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ model: targetModelId }),
+        body: JSON.stringify(payload),
       });
       const data = await resp.json().catch(() => ({}));
       if (data.composer) {
@@ -5945,6 +6320,244 @@
       }
     }, 15000);
   }
+
+  // -------------------- On-Demand Local File Preview Drawer --------------------
+  const fpState = {
+    open: false,
+    path: '',
+    page: 1,
+    pageCount: 1,
+    mtime: 0,
+    mdRaw: '',
+    mdMode: 'render',
+    reqSeq: 0,
+  };
+
+  function closeFilePreview() {
+    fpState.open = false;
+    fpState.reqSeq += 1;
+    const ov = $('filePreviewOverlay');
+    if (ov) ov.classList.remove('show');
+    // Release DOM & image memory immediately on close
+    const body = $('fpBody');
+    const bar = $('fpToolbar');
+    if (body) {
+      body.className = 'fp-body';
+      body.innerHTML = '';
+    }
+    if (bar) {
+      bar.className = 'fp-toolbar';
+      bar.innerHTML = '';
+    }
+    fpState.mdRaw = '';
+  }
+
+  function renderCodeWithLineNumbers(text, lang, startHl, endHl) {
+    let highlighted = '';
+    if (window.hljs && lang && lang !== 'plaintext') {
+      try {
+        highlighted = hljs.highlight(text, { language: lang, ignoreIllegals: true }).value;
+      } catch {}
+    }
+    const lines = (highlighted || escHtml(text)).split('\n');
+    const sLine = Number(startHl) || 0;
+    const eLine = Number(endHl) || sLine;
+    const rows = [];
+    for (let i = 0; i < lines.length; i++) {
+      const ln = i + 1;
+      const isHl = sLine > 0 && ln >= sLine && ln <= eLine;
+      rows.push(
+        `<tr id="fp-L${ln}" class="${isHl ? 'fp-line-hl' : ''}"><td class="fp-ln">${ln}</td><td class="fp-lc">${lines[i] || ' '}</td></tr>`
+      );
+    }
+    return `<table class="fp-code-table"><tbody>${rows.join('')}</tbody></table>`;
+  }
+
+  function renderPdfPageInDrawer(page) {
+    const total = Math.max(1, fpState.pageCount || 1);
+    const p = Math.max(1, Math.min(total, Number(page) || 1));
+    fpState.page = p;
+    const enc = encodeURIComponent(fpState.path);
+    const imgUrl = `/api/local-pdf-page?path=${enc}&page=${p}&dpi=180&v=${fpState.mtime}`;
+    const hiResUrl = `/api/local-pdf-page?path=${enc}&page=${p}&dpi=240&v=${fpState.mtime}`;
+    const body = $('fpBody');
+    body.className = 'fp-body pdf-mode';
+    body.innerHTML = `<img class="fp-pdf-img" src="${imgUrl}" alt="Page ${p}" title="点击放大查看高清细节" onclick="window.__openImg('${hiResUrl}')" />`;
+
+    const bar = $('fpToolbar');
+    bar.className = 'fp-toolbar show';
+    bar.innerHTML = `
+      <div class="fp-nav-group">
+        <button type="button" class="fp-btn" id="fpPrevPage" ${p <= 1 ? 'disabled' : ''}>‹ 上一页</button>
+        <span>第 <input id="fpPageInput" class="fp-page-input" type="number" min="1" max="${total}" value="${p}" /> / ${total} 页</span>
+        <button type="button" class="fp-btn" id="fpNextPage" ${p >= total ? 'disabled' : ''}>下一页 ›</button>
+      </div>
+      <button type="button" class="fp-btn" id="fpZoomPdfBtn">🔍 高清放大</button>
+    `;
+    $('fpPrevPage').onclick = () => { if (fpState.page > 1) renderPdfPageInDrawer(fpState.page - 1); };
+    $('fpNextPage').onclick = () => { if (fpState.page < total) renderPdfPageInDrawer(fpState.page + 1); };
+    $('fpZoomPdfBtn').onclick = () => window.__openImg(hiResUrl);
+    $('fpPageInput').onchange = (e) => renderPdfPageInDrawer(parseInt(e.target.value, 10) || 1);
+  }
+
+  function renderMarkdownInDrawer(truncated, limitKb, fullSize, startLine, endLine) {
+    const body = $('fpBody');
+    body.className = 'fp-body';
+    const notice = truncated
+      ? `<div class="fp-notice">为保证流畅度，已按需加载前 ${limitKb} KB（完整文件 ${fmtFileSize(fullSize)}，可点右上角下载）。</div>`
+      : '';
+    if (fpState.mdMode === 'raw' || startLine > 0) {
+      body.innerHTML = notice + renderCodeWithLineNumbers(fpState.mdRaw, 'markdown', startLine, endLine);
+      if (startLine > 0) {
+        requestAnimationFrame(() => {
+          const targetRow = document.getElementById(`fp-L${startLine}`);
+          if (targetRow) targetRow.scrollIntoView({ block: 'center' });
+        });
+      }
+    } else {
+      body.innerHTML = `${notice}<div class="ev-body">${renderMarkdown(fpState.mdRaw)}</div>`;
+    }
+  }
+
+  async function openLocalFilePreview(localPath, startLine = 0, endLine = 0) {
+    const enc = encodeURIComponent(localPath);
+    const rawUrl = `/api/local-file?path=${enc}`;
+    const dlUrl = `/api/local-file?path=${enc}&download=1`;
+    const extMatch = localPath.split('/').pop() || 'file';
+    const dot = extMatch.lastIndexOf('.');
+    const ext = dot > 0 ? extMatch.slice(dot).toLowerCase() : '';
+
+    // Images open directly in existing full-screen zoom lightbox
+    if (LOCAL_IMG_EXTS.has(ext)) {
+      window.__openImg(rawUrl);
+      return;
+    }
+
+    const seq = ++fpState.reqSeq;
+    fpState.open = true;
+    fpState.path = localPath;
+    $('fpIcon').textContent = ext === '.pdf' ? '📑' : (ext === '.md' || ext === '.tex' ? '📝' : '📄');
+    $('fpTitle').textContent = startLine > 0
+      ? `${extMatch}#L${startLine}${endLine > startLine ? '-' + endLine : ''}`
+      : extMatch;
+    $('fpTitle').title = localPath;
+    $('fpMeta').textContent = '加载中...';
+    $('fpRawLink').href = rawUrl;
+    $('fpDlLink').href = dlUrl;
+    $('fpDlLink').setAttribute('download', extMatch);
+    $('fpToolbar').className = 'fp-toolbar';
+    $('fpToolbar').innerHTML = '';
+    $('fpBody').className = 'fp-body';
+    $('fpBody').innerHTML = '<div style="padding:24px 0;text-align:center;color:var(--text-muted)">正在按需读取预览...</div>';
+    $('filePreviewOverlay').classList.add('show');
+
+    try {
+      const resp = await fetch(`/api/local-preview-meta?path=${enc}`, { credentials: 'same-origin' });
+      const meta = await resp.json();
+      if (seq !== fpState.reqSeq || !fpState.open) return;
+      if (!resp.ok || !meta.ok) {
+        $('fpMeta').textContent = '';
+        $('fpBody').innerHTML = `<div class="fp-notice">无法预览：${escHtml(meta.error || '文件不可访问')}</div>`;
+        return;
+      }
+
+      $('fpMeta').textContent = fmtFileSize(meta.size || 0);
+      fpState.mtime = meta.mtime || 0;
+
+      if (meta.kind === 'pdf') {
+        fpState.pageCount = Math.max(1, meta.page_count || 1);
+        if (meta.can_rasterize) {
+          renderPdfPageInDrawer(1);
+        } else {
+          $('fpBody').innerHTML = `<iframe src="${rawUrl}#view=FitH" style="width:100%;height:72vh;border:none;border-radius:8px"></iframe>`;
+        }
+        return;
+      }
+
+      if (meta.kind === 'markdown') {
+        fpState.mdRaw = meta.content || '';
+        fpState.mdMode = startLine > 0 ? 'raw' : 'render';
+        const bar = $('fpToolbar');
+        bar.className = 'fp-toolbar show';
+        const syncMdBar = () => {
+          bar.innerHTML = `
+            <span style="font-family:var(--mono);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(meta.path)}</span>
+            <div class="fp-nav-group">
+              <button type="button" class="fp-btn ${fpState.mdMode === 'render' ? 'active' : ''}" id="fpMdRenderBtn">渲染视图</button>
+              <button type="button" class="fp-btn ${fpState.mdMode === 'raw' ? 'active' : ''}" id="fpMdRawBtn">源码</button>
+            </div>
+          `;
+          $('fpMdRenderBtn').onclick = () => {
+            fpState.mdMode = 'render';
+            syncMdBar();
+            renderMarkdownInDrawer(meta.truncated, meta.preview_limit_kb, meta.size, 0, 0);
+          };
+          $('fpMdRawBtn').onclick = () => {
+            fpState.mdMode = 'raw';
+            syncMdBar();
+            renderMarkdownInDrawer(meta.truncated, meta.preview_limit_kb, meta.size, startLine, endLine);
+          };
+        };
+        syncMdBar();
+        renderMarkdownInDrawer(meta.truncated, meta.preview_limit_kb, meta.size, startLine, endLine);
+        return;
+      }
+
+      if (meta.kind === 'code') {
+        const bar = $('fpToolbar');
+        bar.className = 'fp-toolbar show';
+        bar.innerHTML = `<span style="font-family:var(--mono);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(meta.path)}</span><span>${escHtml(meta.lang || '')}</span>`;
+        const notice = meta.truncated
+          ? `<div class="fp-notice">为保证流畅度，已按需加载前 ${meta.preview_limit_kb} KB（完整文件 ${fmtFileSize(meta.size)}，可点右上角下载）。</div>`
+          : '';
+        $('fpBody').innerHTML = notice + renderCodeWithLineNumbers(meta.content || '', meta.lang, startLine, endLine);
+        if (startLine > 0) {
+          requestAnimationFrame(() => {
+            const targetRow = document.getElementById(`fp-L${startLine}`);
+            if (targetRow) targetRow.scrollIntoView({ block: 'center' });
+          });
+        }
+        return;
+      }
+
+      $('fpBody').innerHTML = `
+        <div style="padding:28px 12px;text-align:center">
+          <div style="font-size:14px;margin-bottom:12px">该文件格式不支持文本内联渲染（${fmtFileSize(meta.size)}）</div>
+          <a class="fp-btn active" href="${dlUrl}" download="${escHtml(meta.name)}" style="height:34px;padding:0 16px">⬇ 立即下载 ${escHtml(meta.name)}</a>
+        </div>
+      `;
+    } catch (err) {
+      if (seq !== fpState.reqSeq) return;
+      $('fpMeta').textContent = '';
+      $('fpBody').innerHTML = `<div class="fp-notice">预览加载失败：${escHtml(String(err))}</div>`;
+    }
+  }
+
+  $('fpCloseBtn').addEventListener('click', closeFilePreview);
+  $('filePreviewOverlay').addEventListener('click', (e) => {
+    if (e.target === $('filePreviewOverlay')) closeFilePreview();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && fpState.open) {
+      const lb = $('lightbox');
+      if (lb && lb.classList.contains('show')) {
+        lb.classList.remove('show');
+      } else {
+        closeFilePreview();
+      }
+    }
+  });
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a.md-local-preview') : null;
+    if (!a) return;
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    const lp = a.dataset.localPath;
+    if (!lp) return;
+    e.preventDefault();
+    const sLine = parseInt(a.dataset.localStart || '0', 10) || 0;
+    const eLine = parseInt(a.dataset.localEnd || '0', 10) || sLine;
+    openLocalFilePreview(lp, sLine, eLine);
+  });
 
   async function init() {
     try {
