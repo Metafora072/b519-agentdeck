@@ -44,9 +44,16 @@ AGY_QUOTA_RE = re.compile(
 CODEX_BUSY_RE = re.compile(r"^[•◦●⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+.*(?:esc to interrupt|working\b|running\b|thinking\b)", re.I)
 CODEX_DONE_RE = re.compile(r"^(?:Worked|Completed|Ran)\s+for\s+\d+", re.I)
 CODEX_STATUS_RE = re.compile(
-    r"^\s*([A-Za-z0-9][A-Za-z0-9._-]+)(?:\s+(low|medium|high|xhigh|max))?\s*·\s*(/.+|~.*)$",
+    r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*(?:\s+(?!(?:minimal|low|medium|high|xhigh|max|ultra)\b)[A-Za-z0-9][A-Za-z0-9._-]*)?)"
+    r"(?:\s+(minimal|low|medium|high|xhigh|max|ultra))?\s*·\s*(/.+|~.*)$",
     re.I,
 )
+CODEX_MODEL_CHANGED_RE = re.compile(
+    r"^[•◦●]\s*Model changed to\s+([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s+(minimal|low|medium|high|xhigh|max|ultra))?\b",
+    re.I,
+)
+CODEX_MAX_BANNER_RE = re.compile(r"(?:^|\s)M\s+A\s+X(?:\s|$)")
+CODEX_ULTRA_BANNER_RE = re.compile(r"(?:^|\s)U\s+L\s+T\s+R\s+A(?:\s|$)")
 CODEX_DIM_RE = re.compile(r"\x1b\[(?:2|90|38;5;24[0-9])m")
 
 
@@ -558,23 +565,45 @@ def detect_agy_run_state(above_prompt: list[str], below_prompt: list[str]) -> tu
 # ----------------------------- Codex TUI Parsers -------------------------
 
 
-def parse_codex_statusline(plain_lines: list[str]) -> dict[str, Any]:
-    """Parse model & effort from Codex CLI bottom status line (e.g. `GPT-6.3-Astra xhigh · /path`)."""
+def parse_codex_statusline(
+    plain_lines: list[str], all_plain_lines: list[str] | None = None
+) -> dict[str, Any]:
+    """Parse model & effort from Codex CLI bottom status line (and MAX/ULTRA banner fallback)."""
     info: dict[str, Any] = {}
     tail = plain_lines[-8:] if len(plain_lines) > 8 else plain_lines
     for ln in reversed(tail):
         s = ln.strip()
         if not s:
             continue
+        if "effort" not in info:
+            if CODEX_MAX_BANNER_RE.search(ln):
+                info["effort"] = "max"
+            elif CODEX_ULTRA_BANNER_RE.search(ln):
+                info["effort"] = "ultra"
         m = CODEX_STATUS_RE.match(s)
         if m:
             model_disp = m.group(1).strip()
             eff = (m.group(2) or "").strip().lower()
             info["model_display"] = model_disp
-            info["model_id"] = model_disp.lower()
+            info["model_id"] = re.sub(r"\s+", "-", model_disp.lower())
             if eff:
                 info["effort"] = eff
             break
+
+    # When MAX/ULTRA banner replaces the bottom statusline, recover model_id from recent `• Model changed to ...`
+    if ("model_id" not in info or "effort" not in info) and all_plain_lines:
+        non_empty = [l.strip() for l in all_plain_lines if l.strip()]
+        for s in reversed(non_empty[-22:]):
+            mc = CODEX_MODEL_CHANGED_RE.match(s)
+            if mc:
+                slug = mc.group(1).strip().lower()
+                eff2 = (mc.group(2) or "").strip().lower()
+                if "model_id" not in info:
+                    info["model_id"] = slug
+                    info.setdefault("model_display", slug)
+                if eff2 and "effort" not in info:
+                    info["effort"] = eff2
+                break
     return info
 
 
@@ -691,7 +720,7 @@ def parse_codex_prompt_box(ansi_output: str) -> dict[str, Any]:
         if 1 <= (b - t - 1) <= 14:
             for row in range(t + 1, b):
                 s = plain_lines[row].lstrip()
-                if s == "›" or s.startswith("› "):
+                if s in ("›", "»") or s.startswith(("› ", "» ")):
                     top_rule = t
                     bot_rule = b
                     prompt_line_idx = row
@@ -712,7 +741,8 @@ def parse_codex_prompt_box(ansi_output: str) -> dict[str, Any]:
 
     # Check if the prompt line text is dim placeholder (e.g. `\x1b[2mAsk Codex to do anything`)
     raw_prompt_ansi = ansi_lines[prompt_line_idx] if prompt_line_idx < len(ansi_lines) else ""
-    after_marker_ansi = raw_prompt_ansi.split("›", 1)[1] if "›" in raw_prompt_ansi else ""
+    prompt_mark = "»" if ("»" in raw_prompt_ansi and "›" not in raw_prompt_ansi) else "›"
+    after_marker_ansi = raw_prompt_ansi.split(prompt_mark, 1)[1] if prompt_mark in raw_prompt_ansi else ""
     is_dim_placeholder = bool(CODEX_DIM_RE.search(after_marker_ansi))
 
     draft_lines: list[str] = []
@@ -741,7 +771,7 @@ def parse_codex_prompt_box(ansi_output: str) -> dict[str, Any]:
         "above_prompt": plain_lines[:top_rule],
         "below_prompt": below,
         "plain_lines": plain_lines,
-        "status_info": parse_codex_statusline(below or plain_lines),
+        "status_info": parse_codex_statusline(below or plain_lines, plain_lines),
     }
 
 
@@ -758,7 +788,7 @@ def detect_codex_run_state(
             return "idle", "Idle", True
         if CODEX_BUSY_RE.match(ln) or "esc to interrupt" in ln.lower():
             return "busy", ln, False
-        if ln.startswith("› "):
+        if ln.startswith(("› ", "» ")):
             break
     for ln in below_prompt[-4:]:
         if "esc to interrupt" in ln.lower():
@@ -1278,10 +1308,22 @@ class CodexAdapter(BaseAgentAdapter):
             "supports_composer": True,
             "supports_queue": False,
             "supports_send_now": False,
-            "supports_effort": False,
-            "effort_options": [],
-            "supports_model_switch": False,
-            "model_options": [],
+            "supports_effort": True,
+            "effort_options": ["low", "medium", "high", "xhigh", "max", "ultra"],
+            "supports_model_switch": True,
+            "model_options": [
+                {"id": "gpt-6.3-astra", "label": "GPT-6.3-Astra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"], "default_effort": "xhigh"},
+                {"id": "gpt-6.2-astra", "label": "GPT-6.2-Astra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"], "default_effort": "high"},
+                {"id": "gpt-6.2-sol", "label": "GPT-6.2-Sol", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"], "default_effort": "medium"},
+                {"id": "gpt-6.1-terra", "label": "GPT-6.1 Terra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"], "default_effort": "medium"},
+                {"id": "gpt-6.1-sol", "label": "GPT-6.1-Sol", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"], "default_effort": "medium"},
+                {"id": "gpt-6-astra", "label": "GPT-6-Astra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"], "default_effort": "high"},
+                {"id": "gpt-6-sol", "label": "GPT-6-Sol", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"], "default_effort": "medium"},
+                {"id": "gpt-6-luna", "label": "GPT-6-Luna", "efforts": ["low", "medium", "high", "xhigh"], "default_effort": "low"},
+                {"id": "gpt-5.6-sol", "label": "GPT-5.6-Sol", "efforts": ["low", "medium", "high", "xhigh"], "default_effort": "medium"},
+                {"id": "gpt-5.6-terra", "label": "GPT-5.6-Terra", "efforts": ["low", "medium", "high", "xhigh"], "default_effort": "medium"},
+                {"id": "gpt-5.6-luna", "label": "GPT-5.6-Luna", "efforts": ["low", "medium", "high"], "default_effort": "low"},
+            ],
             "supports_permission": True,
             "supports_upload": True,
             "supports_subagents": False,
